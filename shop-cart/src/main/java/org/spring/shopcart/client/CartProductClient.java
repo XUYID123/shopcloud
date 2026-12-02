@@ -1,4 +1,4 @@
-package org.spring.shoporder.cart;
+package org.spring.shopcart.client;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import feign.Logger;
@@ -21,7 +21,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-@FeignClient(name = "shop-product", contextId = "orderCartProduct", url = "${shop.order.cart.product-url:}",
+@FeignClient(name = "shop-product", contextId = "cartProduct", url = "${shop.cart.product.url:}",
         configuration = CartProductClient.Security.class)
 public interface CartProductClient {
     @GetMapping("/internal/v1/products/skus/cart-metadata")
@@ -33,9 +33,9 @@ public interface CartProductClient {
     class Security {
         @Bean
         RequestInterceptor cartProductCredential(
-                @Value("${shop.order.cart.signing-private-key-location}") Resource resource) throws Exception {
+                @Value("${shop.cart.product.signing-private-key-location}") Resource resource) throws Exception {
             var key = ScopedServiceJwt.privateKey(resource);
-            var scope = new ScopedServiceJwt.Scope("shop-order", "shop-product", "product:cart-metadata:read");
+            var scope = new ScopedServiceJwt.Scope("shop-cart", "shop-product", "product:cart-metadata:read");
             var clock = Clock.systemUTC();
             return request -> {
                 String url = request.url();
@@ -51,7 +51,7 @@ public interface CartProductClient {
 
         @Bean
         Request.Options cartProductOptions() {
-            return new Request.Options(500, TimeUnit.MILLISECONDS, 1000, TimeUnit.MILLISECONDS, false);
+            return new Request.Options(50, TimeUnit.MILLISECONDS, 100, TimeUnit.MILLISECONDS, false);
         }
 
         @Bean

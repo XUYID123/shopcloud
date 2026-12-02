@@ -4,7 +4,7 @@
 
 订单地址查询使用独立的订单服务 RSA 公钥，验签限定 `shop-order`、受众 `shop-user`、`order:address:read`、GET、路径及原始查询串。查询同时按用户和地址编号匹配归属，收件信息响应禁止缓存。[收货地址记录](../agent-engineering/tasks/create-shipping-address.md)
 
-购物车入口要求 `cart:write:own`，订单服务从已验签的网关主体取得用户编号。商品快照读取使用另一对密钥，令牌限定 `shop-order`、受众 `shop-product`、`product:cart-metadata:read`、GET、路径及原始 SKU 查询串。[购物车接口](../agent-engineering/tasks/cart-items.md)
+购物车入口要求 `cart:write:own`，购物车服务从已验签的网关主体取得用户编号。商品快照读取使用另一对密钥，令牌限定 `shop-cart`、受众 `shop-product`、`product:cart-metadata:read`、GET、路径及原始 SKU 查询串。[购物车接口](../agent-engineering/tasks/cart-service-split.md)
 
 履约接口由网关分别校验 `order:read:any`、`order:ship` 或 `order:read:own`。确认收货在订单库校验订单归属。订单服务读取批次分配时使用限定 `shop-order`、受众 `shop-inventory`、`order:inventory:read`、GET 和具体路径的独立密钥。[M5 启用与验收](../agent-engineering/tasks/m5-fulfillment.md)
 

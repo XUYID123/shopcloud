@@ -1,4 +1,4 @@
-package org.spring.shoporder.cart;
+package org.spring.shopcart.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;

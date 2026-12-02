@@ -9,7 +9,7 @@
 - 本机 CRM 预览用 GET /api/v1/products/crm-catalog 分页，GET /api/v1/products/crm-catalog/overview 提供分类总览。两个接口需预览令牌，默认关闭。[参数与验收](../agent-engineering/tasks/shop-web-catalog-import.md#接口与验收)
 - 后台 POST /api/v1/admin/inventory/batches 已实现库存批次入库，事务内写批次、汇总与流水，支持持久化幂等。见[库存入库记录](../agent-engineering/tasks/inventory-batch-receipt.md)。
 - 入库时，库存服务调用商品服务的内部 GET /internal/v1/products/skus/{skuId}/stock-metadata 读取 SKU 保质期。该接口使用库存服务的独立凭据，可随入库能力启用。[库存入库记录](../agent-engineering/tasks/inventory-batch-receipt.md)
-- 购物车由 shop-order 提供。GET /api/v1/cart/items 查看本人购物车，PUT、DELETE /api/v1/cart/items/{skuId} 设置绝对数量和移除规格。商品失效时保留该条目，价格与可售状态实时读取。[购物车记录](../agent-engineering/tasks/cart-items.md)
+- 购物车由 shop-cart 提供。GET /api/v1/cart/items 查看本人购物车，PUT、DELETE /api/v1/cart/items/{skuId} 设置绝对数量和移除规格。商品失效时保留该条目，价格与可售状态实时读取。[购物车记录](../agent-engineering/tasks/cart-service-split.md)
 - 结算报价 POST /api/v1/checkout/quotes 校验本人地址并实时复核 SKU，通过商品服务内部 POST /internal/v1/products/quotes 读取价格和版本。报价按 FREIGHT_V1 算费并持久化 5 分钟。[结算报价记录](../agent-engineering/tasks/checkout-and-orders.md)
 - 下单 POST /api/v1/orders 复核报价并异步预占库存。GET /api/v1/orders 和 GET /api/v1/orders/{orderNo} 查询本人订单。库存提供内部 GET /internal/v1/inventory/reservations/{orderNo} 和 GET /internal/v1/inventory/reservations/{orderNo}/allocation。[M3 实现记录](../agent-engineering/tasks/m3-order-reservation.md)
 - M4 支持 Mock 支付单、签名回调、开发环境支付事件、订单取消与关单、库存确认或释放，以及异常全额退款。用户可查询支付单和取消结果。[M4 实现记录](../agent-engineering/tasks/m4-payment-close.md)

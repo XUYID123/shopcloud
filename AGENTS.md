@@ -1,6 +1,6 @@
 # springcloud-demo 工程约束
 
-Java 17 / Spring Boot 4.0.9 / Maven。gateway 为 WebFlux，user/product 使用 MySQL 与 Redis。common/cache 提供共享组件。cart/order/pay 的交易业务当前为骨架。shop-messaging 提供可选 RocketMQ 传输及数据库消费幂等，shop-order 显式启用 Producer。导航见 [Docs](docs/README.md)、[组件目录](docs/architecture/component-catalog.md)、[技能入口](docs/agent-engineering/skills.md)和[工程规则](docs/standards/README.md)。
+Java 17 / Spring Boot 4.0.9 / Maven。gateway 为 WebFlux，user/product 使用 MySQL 与 Redis。common/cache 提供共享组件。cart 维护购物车，order 负责结算、订单与清理任务，pay 维护支付。shop-messaging 提供可选 RocketMQ 传输及数据库消费幂等，shop-order 显式启用 Producer。导航见 [Docs](docs/README.md)、[组件目录](docs/architecture/component-catalog.md)、[技能入口](docs/agent-engineering/skills.md)和[工程规则](docs/standards/README.md)。
 
 ## 新会话初始化
 

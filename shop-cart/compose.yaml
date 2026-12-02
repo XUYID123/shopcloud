@@ -1,0 +1,25 @@
+name: flour-shop-cart
+services:
+  mysql-cart:
+    image: mysql:8.4.11
+    environment:
+      MYSQL_DATABASE: flour_cart
+      MYSQL_USER: ${SHOP_CART_MYSQL_USER:-shop_cart}
+      MYSQL_PASSWORD: ${SHOP_CART_MYSQL_PASSWORD:-shop_cart_local_dev}
+      MYSQL_ROOT_PASSWORD: ${SHOP_CART_MYSQL_ROOT_PASSWORD:-shop_cart_root_local_dev}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${SHOP_CART_MYSQL_PORT:-3312}:3306"
+    command: ["--default-time-zone=+00:00", "--character-set-server=utf8mb4"]
+    volumes:
+      - mysql-cart-data:/var/lib/mysql
+    healthcheck:
+      test: >-
+        MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP -h127.0.0.1
+        -u"$${MYSQL_USER}" "$${MYSQL_DATABASE}" --execute="SELECT 1" >/dev/null 2>&1
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+volumes:
+  mysql-cart-data:

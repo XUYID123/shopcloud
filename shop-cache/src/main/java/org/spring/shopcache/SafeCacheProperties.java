@@ -41,7 +41,8 @@ public record SafeCacheProperties(
             @DefaultValue("shop_cache_local_dev") String password,
             @DefaultValue("0") @Min(0) int database,
             @DefaultValue("1s") @DurationMin(millis = 1) @DurationMax(seconds = 10) Duration timeout,
-            @DefaultValue("false") boolean ssl) { }
+            @DefaultValue("false") boolean ssl,
+            @DefaultValue("false") boolean lazyInitialization) { }
 
     /** 有界线程和队列形成依赖隔离；队列满立即拒绝，不在调用线程执行耗时任务。 */
     public record Pool(@DefaultValue("8") @Min(1) @Max(128) int threads,

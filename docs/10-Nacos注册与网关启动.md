@@ -8,7 +8,7 @@
 - 五个业务服务继承根 POM，默认获得 MyBatis/MySQL/Flyway；gateway/common 继承基础父 POM 隔离数据库。基础父 POM 统一 Boot parent、Cloud/Alibaba BOM 和插件，原有模块坐标保留，详情见 [POM 继承与依赖管理说明](13-POM继承与依赖管理说明.md)。
 - 根 POM 的 `modules` 登记全部模块以统一构建；聚合与继承分别由 modules、parent 表达，当前两者均已配置。
 - 四个原先只有基础 starter 的服务改用 Web starter，拥有 HTTP 服务端口，才能作为可持续运行的业务服务注册到 Nacos。
-- product/cart/order/pay 尚未接入自己的数据库，保留默认继承的数据库依赖，但在各自 properties 中暂时排除 DataSource/Flyway/MyBatis 自动装配；实际接库时删除这些排除配置。
+- 早期骨架尚未接入自己的数据库，保留默认继承的数据库依赖，但在各自 properties 中暂时排除 DataSource/Flyway/MyBatis 自动装配；实际接库时删除这些排除配置。
 - common 不添加 Nacos starter，不作为独立服务启动，也不加入网关的服务发现名单。
 
 ## 服务与端口
@@ -45,7 +45,7 @@ Nacos 控制台位于 `http://localhost:8080/`。控制台登录与客户端注�
 |---|---|
 | `/api/v1/users`、`/api/v1/users/**`、`/api/v1/auth/**`、`/api/v1/addresses/**`（含根路径） | shop-user |
 | `/api/v1/products/**`、`/api/v1/categories/**`（含根路径）、`/api/v1/skus/**` 及对应商品管理路径 | shop-product |
-| `/api/v1/cart/**`（含根路径） | shop-order |
+| `/api/v1/cart/**`（含根路径） | shop-cart |
 | `/api/v1/orders/**`（含根路径）、`/api/v1/checkout/**`、订单管理路径 | shop-order |
 | `/api/v1/payment-sessions/**`（含根路径）、`/callbacks/payments/**` | shop-pay |
 

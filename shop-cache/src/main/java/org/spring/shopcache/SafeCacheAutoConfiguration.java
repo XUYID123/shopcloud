@@ -62,6 +62,7 @@ public class SafeCacheAutoConfiguration {
     RedissonClient safeCacheRedisson(SafeCacheProperties properties) {
         var p = properties.redis();
         Config config = new Config();
+        config.setLazyInitialization(p.lazyInitialization());
         config.setNettyThreads(2);
         config.setThreads(2);
         config.setCodec(org.redisson.client.codec.StringCodec.INSTANCE);

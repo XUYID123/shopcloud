@@ -37,6 +37,20 @@
       "match": "ALL"
     },
     {
+      "id": "cart-adjust",
+      "endpoint": {"methods": ["POST"], "paths": ["/api/v1/cart/items/{skuId}/adjustments", "/api/v1/cart/guest-merge"]},
+      "routeIds": ["shop-cart-api"],
+      "permissions": ["cart:write:own"],
+      "match": "ALL"
+    },
+    {
+      "id": "cart-maintenance",
+      "endpoint": {"methods": ["POST", "PUT"], "paths": ["/api/v1/admin/carts/{userId}/rebuild", "/api/v1/admin/carts/{userId}/items/{skuId}"]},
+      "routeIds": ["shop-cart-api"],
+      "permissions": ["cart:maintain"],
+      "match": "ALL"
+    },
+    {
       "id": "checkout-quote",
       "endpoint": {"methods": ["POST"], "paths": ["/api/v1/checkout/quotes"]},
       "routeIds": ["shop-order-api"],

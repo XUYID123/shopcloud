@@ -54,9 +54,9 @@ spring:
                 - Path=/api/v1/admin/inventory/batches
                 - Method=POST
             - id: shop-cart-api
-              uri: lb://shop-order
+              uri: lb://shop-cart
               predicates:
-                - Path=/api/v1/cart,/api/v1/cart/**
+                - Path=/api/v1/cart,/api/v1/cart/**,/api/v1/guest-cart/**,/api/v1/admin/carts/**
             - id: shop-order-api
               uri: lb://shop-order
               predicates:
@@ -107,7 +107,9 @@ gateway:
       - methods: [POST]
         paths: [/api/v1/users, /api/v1/auth/sessions, /api/auth/login, /api/auth/refresh, /api/auth/logout, /callbacks/payments/MOCK]
       - methods: [GET]
-        paths: [/api/v1/products, /api/v1/products/**, /api/v1/categories, /api/v1/categories/**, '/api/v1/skus/{skuId}']
+        paths: [/api/v1/products, /api/v1/products/**, /api/v1/categories, /api/v1/categories/**, '/api/v1/skus/{skuId}', /api/v1/guest-cart/items]
+      - methods: [PUT, DELETE]
+        paths: ['/api/v1/guest-cart/items/{skuId}']
   protection:
     sentinel-qps: 200
     # Trust only actual connection IPs by default. Add only controlled proxy CIDRs.

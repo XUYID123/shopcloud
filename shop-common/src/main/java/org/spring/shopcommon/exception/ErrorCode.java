@@ -25,6 +25,9 @@ public enum ErrorCode {
     USERNAME_EXISTS(409, "用户名已被注册"),
     ADDRESS_LIMIT_EXCEEDED(409, "收货地址最多保存20条"),
     CART_LIMIT_EXCEEDED(409, "购物车最多保存20种商品规格"),
+    CART_QUANTITY_CONFLICT(409, "调整后的购物车数量必须介于0和100之间"),
+    REQUEST_EXPIRED(409, "请求标识已过期"),
+    MERGE_IN_PROGRESS(409, "游客购物车正在合并"),
     CATEGORY_NAME_EXISTS(409, "分类名称已存在"),
     CATEGORY_NOT_FOUND(404, "商品分类不存在"),
     CATEGORY_DISABLED(409, "商品分类已禁用"),
@@ -50,6 +53,7 @@ public enum ErrorCode {
     RATE_LIMITED(429, "请求过多，请稍后重试"),
     // 依赖不可用与内部未知错误分开，不能把它们伪装成客户端没有权限。
     DEPENDENCY_UNAVAILABLE(503, "服务暂时不可用，请稍后重试"),
+    CART_COMMIT_UNKNOWN(503, "购物车提交结果待确认，请使用原请求标识重试"),
     CIRCUIT_OPEN(503, "结算依赖暂时不可用，请稍后重试"),
     INTERNAL_ERROR(500, "系统开小差了，请稍后再试");
 

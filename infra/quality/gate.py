@@ -186,7 +186,7 @@ def full(args, env):
         run(*compose, "exec", "-T", "mysql-product", "sh", "-c",
             'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE flour_messaging_test; '
             "GRANT ALL ON flour_messaging_test.* TO 'harness'@'%'; "
-            "CREATE DATABASE flour_order; GRANT ALL ON flour_order.* TO 'harness'@'%';\"", env=docker_env)
+            "CREATE DATABASE flour_cart; GRANT ALL ON flour_cart.* TO 'harness'@'%'; CREATE DATABASE flour_order; GRANT ALL ON flour_order.* TO 'harness'@'%';\"", env=docker_env)
         admin = [*compose, "exec", "-T", "rocketmq-broker", "sh", "mqadmin"]
         nameserver = ["-n", "rocketmq-nameserver:9876", "-c", "DefaultCluster"]
         run(*admin, "updateTopic", *nameserver, "-t", "shop-harness-events", "-a", "+message.type=NORMAL",
@@ -209,6 +209,8 @@ def full(args, env):
             HARNESS_DB_PASSWORD=docker_env["HARNESS_DB_PASSWORD"],
             SHOP_PRODUCT_MYSQL_HOST="127.0.0.1", SHOP_PRODUCT_MYSQL_PORT=ports["mysql-product"],
             SHOP_PRODUCT_MYSQL_USER="harness", SHOP_PRODUCT_MYSQL_PASSWORD=docker_env["HARNESS_DB_PASSWORD"],
+            SHOP_CART_MYSQL_HOST="127.0.0.1", SHOP_CART_MYSQL_PORT=ports["mysql-product"],
+            SHOP_CART_MYSQL_USER="harness", SHOP_CART_MYSQL_PASSWORD=docker_env["HARNESS_DB_PASSWORD"],
             SHOP_ORDER_MYSQL_HOST="127.0.0.1", SHOP_ORDER_MYSQL_PORT=ports["mysql-product"],
             SHOP_ORDER_MYSQL_USER="harness", SHOP_ORDER_MYSQL_PASSWORD=docker_env["HARNESS_DB_PASSWORD"],
             SHOP_INVENTORY_MYSQL_HOST="127.0.0.1", SHOP_INVENTORY_MYSQL_PORT=ports["mysql-inventory"],

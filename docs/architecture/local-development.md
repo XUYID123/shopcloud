@@ -8,7 +8,7 @@
 | 浏览真实商品目录 | 上述前端、网关、商品服务、Nacos、商品 MySQL、两套 Redis | 前端代理的分类和商品列表返回 HTTP 200、`code=OK` |
 | 开发或调试商品后台 | 网关、商品、用户服务、Nacos、两套 MySQL 和两套 Redis | 商品查询通过网关返回 200。使用已有合适权限的本地账号能登录并调试授权链 |
 
-Node 脚本没有第三方 npm 依赖。本轮 Node 22.18.0 通过前端检查。Java 服务本机启动需要 Maven 3.9+。使用仓库 Compose 时，需要 Docker 引擎和 Compose v2。上述三个路径都可以独立于库存、订单、支付和 RocketMQ 运行。联调库存入库见[库存批次入库记录](../agent-engineering/tasks/inventory-batch-receipt.md)，联调后端购物车见[购物车启用说明](../agent-engineering/tasks/cart-items.md#本机启用)。
+Node 脚本没有第三方 npm 依赖。本轮 Node 22.18.0 通过前端检查。Java 服务本机启动需要 Maven 3.9+。使用仓库 Compose 时，需要 Docker 引擎和 Compose v2。上述三个路径都可以独立于库存、订单、支付和 RocketMQ 运行。联调库存入库见[库存批次入库记录](../agent-engineering/tasks/inventory-batch-receipt.md)，联调后端购物车见[购物车启用说明](../agent-engineering/tasks/cart-service-split.md#本机启动)。
 
 ## 配置与端口
 

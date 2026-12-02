@@ -38,13 +38,13 @@ public class OrderReservationResults {
         var event = events.decode(tag, message);
         String trace = event.traceId() == null ? TraceContext.newId() : event.traceId();
         try (var scope = TraceContext.open(trace)) {
-            boolean processed = inbox.consumeOnce(TradeEvents.ORDER_GROUP, event.eventId(), () -> apply(event));
+            boolean processed = inbox.consumeOnce(TradeEvents.ORDER_GROUP, event.eventId(), () -> apply(event, trace));
             log.info("event=ORDER_RESERVATION_RESULT orderNo={} eventId={} tag={} firstDelivery={}",
                     event.aggregateId(), event.eventId(), tag, processed);
         }
     }
 
-    private void apply(TradeEvents.Envelope event) {
+    private void apply(TradeEvents.Envelope event, String trace) {
         var payment = lifecycle.getIfAvailable();
         if (payment != null && payment.applyInventory(event)) return;
         String orderNo = event.aggregateId();
@@ -56,7 +56,7 @@ public class OrderReservationResults {
                 var reserved = events.payload(event, TradeEvents.Reserved.class);
                 if (!orderNo.equals(reserved.orderNo()) || !"RESERVED".equals(reserved.reservationState())) throw invalid();
                 verifyAllocation(order, reserved);
-                if (store.markReserved(orderNo)) store.queueCartCleanup(orderNo);
+                if (store.markReserved(orderNo)) store.queueCartCleanup(orderNo, trace);
             }
             case TradeEvents.REJECTED -> {
                 var rejected = events.payload(event, TradeEvents.Rejected.class);

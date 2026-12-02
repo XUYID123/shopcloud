@@ -72,7 +72,7 @@ class GatewayAuthenticationTests {
         registry.add("gateway.auth.audience", () -> AuthTestSupport.AUDIENCE);
         registry.add("gateway.auth.key-prefix", () -> PREFIX + ":rbac");
         registry.add("gateway.protection.anti-abuse.key-prefix", () -> PREFIX + ":abuse");
-        for (String name : List.of("shop-user", "shop-product")) {
+        for (String name : List.of("shop-user", "shop-product", "shop-cart")) {
             registry.add("spring.cloud.discovery.client.simple.instances." + name + "[0].uri", BACKEND::uri);
         }
     }
@@ -344,6 +344,34 @@ class GatewayAuthenticationTests {
         assertThat(business.hasKey(PermissionCacheKeys.lock(properties.keyPrefix(), "42")).block()).isFalse();
         assertThat(BACKEND.calls.get()).isZero();
         BACKEND.continueLoad.countDown();
+    }
+
+    @Test void cartRulesProtectMaintenanceAndRateLimitWritesByAuthenticatedOwner() {
+        BACKEND.grants.put("42", new UserPermissionSnapshot("42", true, Set.of("cart:write:own")));
+        BACKEND.grants.put("43", new UserPermissionSnapshot("43", true, Set.of("cart:maintain")));
+        var adjust = new RbacModels.Rule("cart-adjust",
+                new RbacModels.Endpoint(Set.of("POST"), List.of("/api/v1/cart/items/{skuId}/adjustments")),
+                Set.of("shop-cart-api"), Set.of("cart:write:own"), RbacModels.Match.ALL);
+        var maintenance = new RbacModels.Rule("cart-maintenance",
+                new RbacModels.Endpoint(Set.of("POST"), List.of("/api/v1/admin/carts/{userId}/rebuild")),
+                Set.of("shop-cart-api"), Set.of("cart:maintain"), RbacModels.Match.ALL);
+        publisher.publishRules(rulesVersion, new RbacModels.RuleSet(UUID.randomUUID().toString(), List.of(adjust, maintenance)))
+                .block(Duration.ofSeconds(3));
+        var denied = client.sendAsync(request("POST", "/api/v1/admin/carts/42/rebuild", AuthTestSupport.token("42"), null),
+                HttpResponse.BodyHandlers.ofString()).join();
+        assertThat(denied.statusCode()).isEqualTo(403);
+        var admin = client.sendAsync(request("POST", "/api/v1/admin/carts/42/rebuild", AuthTestSupport.token("43"), null),
+                HttpResponse.BodyHandlers.ofString()).join();
+        assertThat(admin.statusCode()).isEqualTo(200);
+
+        String uri = "/api/v1/cart/items/1/adjustments";
+        String jwt = AuthTestSupport.token("42");
+        assertThat(client.sendAsync(request("POST", uri, jwt, null), HttpResponse.BodyHandlers.ofString()).join().statusCode())
+                .isEqualTo(200);
+        var writes = java.util.stream.IntStream.range(0, 24)
+                .mapToObj(i -> client.sendAsync(request("POST", uri, jwt, Integer.toString(i)),
+                        HttpResponse.BodyHandlers.ofString())).toList();
+        assertThat(writes.stream().map(future -> future.join().statusCode()).toList()).contains(429);
     }
 
     private void invalidate(String userId) {

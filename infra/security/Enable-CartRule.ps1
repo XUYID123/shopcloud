@@ -2,7 +2,7 @@
 param([ValidatePattern('^[A-Za-z0-9:_-]{1,80}$')][string]$KeyPrefix = 'shop:rbac:v1')
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$ids = @('cart-list', 'cart-change')
+$ids = @('cart-list', 'cart-change', 'cart-adjust', 'cart-maintenance')
 $cartRules = @((Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'examples/rbac-rules.json') | ConvertFrom-Json).rules |
     Where-Object { $_.id -in $ids })
 if ($cartRules.Count -ne $ids.Count) { throw 'The default cart rules are incomplete' }

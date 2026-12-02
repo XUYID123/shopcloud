@@ -7,6 +7,7 @@ import org.spring.shopproduct.cache.ProductDetailCache;
 import org.spring.shopproduct.dto.ProductListQuery;
 import org.spring.shopproduct.mapper.ProductMapper;
 import org.spring.shopproduct.mapper.SkuMapper;
+import org.spring.shopproduct.vo.CartSkuVO;
 import org.spring.shopproduct.vo.ProductCreatedVO;
 import org.spring.shopproduct.vo.ProductPageVO;
 import org.spring.shopproduct.vo.SkuCreatedVO;
@@ -37,6 +38,14 @@ public class ProductQueryService {
         this.readTransaction = new TransactionTemplate(transactionManager);
         this.readTransaction.setReadOnly(true);
         this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    }
+
+    public List<CartSkuVO> cartMetadata(List<Long> skuIds) {
+        try {
+            return skus.selectCartMetadata(skuIds);
+        } catch (TransientDataAccessException | DataAccessResourceFailureException | RecoverableDataAccessException unavailable) {
+            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, unavailable);
+        }
     }
 
     /** 业务日志包含参数校验和数据库查询的结果，搜索词不进入日志。 */

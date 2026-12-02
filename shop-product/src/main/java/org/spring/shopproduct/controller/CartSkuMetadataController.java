@@ -8,16 +8,13 @@ import org.spring.shopcommon.internalauth.InternalIdentity;
 import org.spring.shopcommon.internalauth.InternalServiceEndpoint;
 import org.spring.shopcommon.internalauth.ScopedServiceJwt;
 import org.spring.shopcommon.result.Result;
-import org.spring.shopproduct.mapper.SkuMapper;
+import org.spring.shopproduct.service.ProductQueryService;
 import org.spring.shopproduct.vo.CartSkuVO;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
-import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.dao.RecoverableDataAccessException;
-import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,10 +31,10 @@ import java.util.List;
 public class CartSkuMetadataController {
     static final String ENABLED = "shop.product.cart-lookup.enabled";
     private static final String PATH = "/internal/v1/products/skus/cart-metadata";
-    private final SkuMapper skus;
+    private final ProductQueryService products;
 
-    public CartSkuMetadataController(SkuMapper skus) {
-        this.skus = skus;
+    public CartSkuMetadataController(ProductQueryService products) {
+        this.products = products;
     }
 
     @GetMapping(PATH)
@@ -64,11 +61,7 @@ public class CartSkuMetadataController {
         } catch (NumberFormatException invalid) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR);
         }
-        try {
-            return Result.success(skus.selectCartMetadata(ids));
-        } catch (TransientDataAccessException | DataAccessResourceFailureException | RecoverableDataAccessException unavailable) {
-            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, unavailable);
-        }
+        return Result.success(products.cartMetadata(ids));
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -77,7 +70,7 @@ public class CartSkuMetadataController {
         @Bean
         InternalServiceEndpoint cartMetadataEndpoint(
                 @Value("${shop.product.cart-lookup.public-key-location}") Resource key) throws Exception {
-            var scope = new ScopedServiceJwt.Scope("shop-order", "shop-product", "product:cart-metadata:read");
+            var scope = new ScopedServiceJwt.Scope("shop-cart", "shop-product", "product:cart-metadata:read");
             var verifier = ScopedServiceJwt.Verifier.forQueryBoundEndpoint(
                     ScopedServiceJwt.publicKey(key), scope, Clock.systemUTC());
             return new InternalServiceEndpoint("GET", PathPatternParser.defaultInstance.parse(PATH), verifier);

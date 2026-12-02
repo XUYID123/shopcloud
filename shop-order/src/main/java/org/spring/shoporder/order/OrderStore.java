@@ -139,8 +139,28 @@ class OrderStore {
                 """).param(orderNo).update() == 1;
     }
 
-    void queueCartCleanup(String orderNo) {
-        jdbc.sql("INSERT INTO order_cart_cleanup (order_no) VALUES (?)").param(orderNo).update();
+    void queueCartCleanup(String orderNo, String traceId) {
+        jdbc.sql("INSERT INTO order_cart_cleanup (order_no, trace_id) VALUES (?, ?)").params(orderNo, traceId).update();
+    }
+
+    CartCleanupTask lockPendingCartCleanup() {
+        return jdbc.sql("""
+                SELECT order_no, trace_id FROM order_cart_cleanup
+                WHERE completed_at IS NULL AND available_at<=CURRENT_TIMESTAMP(3)
+                ORDER BY available_at, order_no LIMIT 1 FOR UPDATE SKIP LOCKED
+                """).query((rs, row) -> new CartCleanupTask(rs.getString(1), rs.getString(2))).optional().orElse(null);
+    }
+
+    void deferCartCleanup(String orderNo, String traceId) {
+        jdbc.sql("""
+                UPDATE order_cart_cleanup SET available_at=TIMESTAMPADD(SECOND,10,CURRENT_TIMESTAMP(3)), trace_id=?
+                WHERE order_no=?
+                """).params(traceId, orderNo).update();
+    }
+
+    void completeCartCleanup(String orderNo) {
+        jdbc.sql("UPDATE order_cart_cleanup SET completed_at=CURRENT_TIMESTAMP(3) WHERE order_no=? AND completed_at IS NULL")
+                .param(orderNo).update();
     }
 
     List<QuotedItem> items(String snapshot) {
@@ -183,4 +203,5 @@ class OrderStore {
     record QuotedItem(ProductQuote.Line product, int quantity) { }
     record Stored(long id, String hash, OrderView view) { }
     record EventOrder(long userId, String status, String itemSnapshot) { }
+    record CartCleanupTask(String orderNo, String traceId) { }
 }

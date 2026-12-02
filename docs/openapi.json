@@ -783,7 +783,7 @@
           "购物车"
         ],
         "summary": "本人购物车，包括失效商品",
-        "description": "已实现。USER 或 ADMIN 通过网关读取本人购物车。按 SKU ID 升序返回，最多 20 项。展示价格和规格以商品服务当前状态为准。失效 SKU 保留 skuId 和 quantity，availableForSale 为 false，其他展示字段为 null。",
+        "description": "已实现。USER 或 ADMIN 通过网关读取本人购物车。按 SKU ID 升序返回，最多 20 项。展示价格和规格以商品服务当前状态为准。商品服务整体不可用时返回 200 并标记 UNKNOWN。失效 SKU 保留 skuId 和 quantity，availableForSale 为 false，其他展示字段为 null。",
         "security": [
           {
             "bearerAuth": []
@@ -841,9 +841,729 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "x-service": "shop-order",
+        "x-service": "shop-cart",
         "x-implementation-status": "implemented",
         "x-required-permission": "cart:write:own"
+      }
+    },
+    "/api/v1/cart/items/{skuId}/adjustments": {
+      "post": {
+        "operationId": "adjustCartItem",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "按 requestId 幂等调整数量",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "skuId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "十进制正整数 SKU ID，最大为 9223372036854775807",
+              "minLength": 1,
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "example": "2001"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "skuId": {
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 36,
+                          "maxLength": 36,
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                        }
+                      },
+                      "required": [
+                        "skuId",
+                        "quantity",
+                        "requestId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "traceId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "traceId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-permission": "cart:write:own",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "delta": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -100,
+                        "maximum": -1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100
+                      }
+                    ]
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "minLength": 36,
+                    "maxLength": 36,
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "delta",
+                  "requestId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cart/guest-merge": {
+      "post": {
+        "operationId": "mergeGuestCart",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "将已签名 Cookie 对应的游客购物车合并入本人购物车",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "mergedSkuCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 20
+                        }
+                      },
+                      "required": [
+                        "mergedSkuCount"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "traceId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "traceId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-permission": "cart:write:own"
+      }
+    },
+    "/api/v1/guest-cart/items": {
+      "get": {
+        "operationId": "listGuestCart",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "查询游客购物车",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseArrayCartItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented"
+      }
+    },
+    "/api/v1/guest-cart/items/{skuId}": {
+      "put": {
+        "operationId": "setGuestCartItem",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "设置游客购物车数量并按需签发 Cookie",
+        "security": [],
+        "parameters": [
+          {
+            "name": "skuId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "十进制正整数 SKU ID，最大为 9223372036854775807",
+              "minLength": 1,
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "example": "2001"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseCartItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartQuantityInput"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGuestCartItem",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "移除游客购物车条目",
+        "security": [],
+        "parameters": [
+          {
+            "name": "skuId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "十进制正整数 SKU ID，最大为 9223372036854775807",
+              "minLength": 1,
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "example": "2001"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseEmptyData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented"
+      }
+    },
+    "/api/v1/admin/carts/{userId}/rebuild": {
+      "post": {
+        "operationId": "rebuildShoppingCart",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "按用户重建购物车缓存",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,18}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseEmptyData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-permission": "cart:maintain",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  }
+                },
+                "required": [
+                  "ticket"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/carts/{userId}/items/{skuId}": {
+      "put": {
+        "operationId": "correctShoppingCart",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "按预期旧值修正购物车数量",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,18}$"
+            }
+          },
+          {
+            "name": "skuId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "十进制正整数 SKU ID，最大为 9223372036854775807",
+              "minLength": 1,
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "example": "2001"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseEmptyData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-permission": "cart:maintain",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "expectedQuantity": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "quantity": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  }
+                },
+                "required": [
+                  "ticket",
+                  "expectedQuantity",
+                  "quantity"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/cart/retired-users/{userId}": {
+      "put": {
+        "operationId": "retireShoppingCart",
+        "tags": [
+          "购物车"
+        ],
+        "summary": "清除已注销账号购物车",
+        "security": [
+          {
+            "scopedServiceJwt": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,18}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseEmptyData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-service-scope": "cart:retire:user",
+        "servers": [
+          {
+            "url": "http://localhost:8083",
+            "description": "订单及购物车内部网络"
+          }
+        ]
       }
     },
     "/api/v1/cart/items/{skuId}": {
@@ -860,6 +1580,13 @@
           }
         ],
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "UUIDv7，重试时复用原值，接受最近72小时内生成的ID",
+            "schema": {"type": "string", "format": "uuid"}
+          },
           {
             "$ref": "#/components/parameters/RequestId"
           },
@@ -924,7 +1651,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "x-service": "shop-order",
+        "x-service": "shop-cart",
         "x-implementation-status": "implemented",
         "x-required-permission": "cart:write:own",
         "requestBody": {
@@ -951,6 +1678,13 @@
           }
         ],
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "UUIDv7，重试时复用原值，接受最近72小时内生成的ID",
+            "schema": {"type": "string", "format": "uuid"}
+          },
           {
             "$ref": "#/components/parameters/RequestId"
           },
@@ -1015,7 +1749,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "x-service": "shop-order",
+        "x-service": "shop-cart",
         "x-implementation-status": "implemented",
         "x-required-permission": "cart:write:own"
       }
@@ -3041,6 +3775,116 @@
             "description": "内部接口直连服务；不可由公网网关访问"
           }
         ]
+      }
+    },
+    "/internal/v1/cart/deductions/{fingerprint}": {
+      "put": {
+        "operationId": "deductPurchasedCartItems",
+        "tags": [
+          "内部"
+        ],
+        "summary": "按订单号扣减已购买数量",
+        "description": "shop-order 预占成功后调用。重复请求返回成功；相同订单号和不同内容返回 409。",
+        "security": [
+          {
+            "scopedServiceJwt": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/TraceId"
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功或幂等重试返回现有结果",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "X-Trace-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseEmptyData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-service": "shop-cart",
+        "x-implementation-status": "implemented",
+        "x-required-service-scope": "cart:deduct:purchased",
+        "servers": [
+          {
+            "url": "http://localhost:8083",
+            "description": "内部接口直连服务；不可由公网网关访问"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "orderNo",
+                  "userId",
+                  "items"
+                ],
+                "properties": {
+                  "orderNo": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "userId": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,18}$"
+                  },
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "$ref": "#/components/schemas/PurchaseItem"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/internal/v1/products/quotes": {
@@ -5633,6 +6477,10 @@
       "CartItem": {
         "type": "object",
         "properties": {
+          "productInfoState": {
+            "type": "string",
+            "enum": ["AVAILABLE", "UNAVAILABLE", "UNKNOWN"]
+          },
           "skuId": {
             "type": "string",
             "description": "JSON ID 使用字符串",
@@ -5679,7 +6527,8 @@
           "specName",
           "priceFen",
           "weightGram",
-          "availableForSale"
+          "availableForSale",
+          "productInfoState"
         ],
         "additionalProperties": false
       },

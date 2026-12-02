@@ -10,7 +10,7 @@
 | 商品 | 分类、SPU/SKU、上下架和公开目录已实现。公开 SKU 详情有[实际接口及验证记录](docs/agent-engineering/tasks/public-sku-detail.md)，Flyway 见[商品迁移](shop-product/src/main/resources/db/migration) |
 | 收货地址 | 已实现本人地址列表、新增、编辑和删除，支持地区白名单、每人 20 条上限及事务内默认地址切换。订单服务可在启用内部接口后按用户和地址 ID 读取收件信息。[接口与验证记录](docs/agent-engineering/tasks/create-shipping-address.md) |
 | 库存 | 批次入库已实现，相关 MySQL 集成与网关联调证据见[入库记录](docs/agent-engineering/tasks/inventory-batch-receipt.md)，持久化合同见[库存迁移](shop-inventory/src/main/resources/db/migration/V1__create_stock_receipt_tables.sql) |
-| 购物车 | shop-order 支持本人购物车列表、设置绝对数量和移除规格，每人最多 20 种，列表实时查询商品可售性。[接口与部署](docs/agent-engineering/tasks/cart-items.md) |
+| 购物车 | shop-cart 支持本人购物车列表、设置绝对数量和移除规格，每人最多 20 种。MySQL 保存数据，Redis 旁路缓存 SKU 和数量，列表实时查询商品可售性，并支持带 requestId 的增量、游客合并和缓存对账。[购物车系统](docs/agent-engineering/tasks/cart-system.md) |
 | 结算报价 | 校验本人收货地址、商品实时价格及可售状态，计算运费和应付金额，保存 5 分钟报价。[接口与部署](docs/agent-engineering/tasks/checkout-and-orders.md) |
 | 下单与库存预占 | 支持下单与本人订单查询，RocketMQ 异步预占按 FEFO 分配，库存提供预占状态和批次分配查询。[接口与部署](docs/agent-engineering/tasks/m3-order-reservation.md) |
 | 支付与关闭 | 支持 Mock 支付、签名回调、取消、超时关单、库存确认与释放，以及异常全额退款。[接口与部署](docs/agent-engineering/tasks/m4-payment-close.md) |

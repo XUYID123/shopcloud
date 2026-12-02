@@ -1,0 +1,38 @@
+groups:
+  - name: shop-cart
+    rules:
+      - alert: CartReadErrors
+        expr: sum(rate(cart_http_read_failure_total[5m])) / clamp_min(sum(rate(cart_http_read_seconds_count[5m])), 1) > 0.02
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "购物车查询 5xx 持续超过 2%"
+      - alert: CartReadTailLatency
+        expr: histogram_quantile(0.99, sum by (le) (rate(cart_http_read_seconds_bucket[5m]))) > 0.15
+        for: 10m
+        labels:
+          severity: P2
+        annotations:
+          summary: "购物车查询 P99 超过 150 毫秒"
+      - alert: CartOwnerLockContention
+        expr: histogram_quantile(0.99, sum by (le) (rate(cart_db_owner_lock_seconds_bucket[5m]))) > 0.02
+        for: 10m
+        labels:
+          severity: P2
+        annotations:
+          summary: "购物车用户行锁等待 P99 超过 20 毫秒"
+      - alert: CartCacheInvalidationStalled
+        expr: max(cart_cache_pending_oldest_seconds) > 120
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "购物车 Redis 失效任务耗时超过 120 秒"
+      - alert: CartCacheReconciliationDifference
+        expr: sum(increase(cart_cache_reconcile_difference_total[30m])) / clamp_min(sum(increase(cart_cache_reconcile_sampled_total[30m])), 1) > 0.005 and sum(increase(cart_cache_reconcile_sampled_total[30m])) >= 1000
+        for: 20m
+        labels:
+          severity: P2
+        annotations:
+          summary: "购物车缓存和 MySQL 的复查差异超出阈值"

@@ -1,45 +1,60 @@
 package org.spring.shoporder.order;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.transaction.TransactionDefinition;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.spring.shopcommon.checkout.CartDeduction;
+import org.spring.shopcommon.checkout.PurchaseItems;
+import org.spring.shopcommon.exception.BusinessException;
+import org.spring.shopcommon.exception.ErrorCode;
+import org.spring.shopcommon.trace.TraceContext;
+import org.spring.shoporder.client.CartCleanupClient;
+
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.UUID;
 
 /** An auxiliary operation, independent of the inventory result transaction. */
 public final class OrderCartCleanup {
-    private final JdbcClient jdbc;
+    private static final Logger log = LoggerFactory.getLogger(OrderCartCleanup.class);
     private final OrderStore orders;
+    private final CartCleanupClient cart;
     private final TransactionTemplate transactions;
 
-    OrderCartCleanup(JdbcClient jdbc, OrderStore orders, PlatformTransactionManager manager) {
-        this.jdbc = jdbc;
+    OrderCartCleanup(OrderStore orders, PlatformTransactionManager manager, CartCleanupClient cart) {
         this.orders = orders;
+        this.cart = cart;
         transactions = new TransactionTemplate(manager);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public void process() {
-        transactions.executeWithoutResult(status -> {
-            String orderNo = jdbc.sql("""
-                    SELECT order_no FROM order_cart_cleanup WHERE completed_at IS NULL
-                    ORDER BY order_no LIMIT 1 FOR UPDATE SKIP LOCKED
-                    """).query(String.class).optional().orElse(null);
-            if (orderNo == null) return;
-            var order = orders.forResult(orderNo);
-            boolean existing = !"FAILED".equals(order.status())
-                    && jdbc.sql("SELECT user_id FROM cart_owner WHERE user_id=? FOR UPDATE").param(order.userId())
-                    .query(Long.class).optional().isPresent();
-            if (existing) {
-                for (var item : orders.items(order.itemSnapshot())) {
-                    long sku = Long.parseLong(item.product().skuId());
-                    jdbc.sql("DELETE FROM cart_item WHERE user_id=? AND sku_id=? AND quantity<=?")
-                            .params(order.userId(), sku, item.quantity()).update();
-                    jdbc.sql("UPDATE cart_item SET quantity=quantity-? WHERE user_id=? AND sku_id=?")
-                            .params(item.quantity(), order.userId(), sku).update();
-                }
+        var task = transactions.execute(status -> claim());
+        if (task == null) return;
+        try (var trace = TraceContext.open(task.traceId())) {
+            var order = orders.forResult(task.orderNo());
+            if (order == null || "FAILED".equals(order.status())) {
+                throw new BusinessException(ErrorCode.STATE_CONFLICT);
             }
-            jdbc.sql("UPDATE order_cart_cleanup SET completed_at=CURRENT_TIMESTAMP(3) WHERE order_no=?")
-                    .param(orderNo).update();
-        });
+            var items = orders.items(order.itemSnapshot()).stream()
+                    .map(line -> new PurchaseItems.Item(line.product().skuId(), line.quantity())).toList();
+            var command = new CartDeduction(UUID.fromString(task.orderNo()), Long.toString(order.userId()), items);
+            var result = cart.deduct(command.fingerprint(), command);
+            if (result == null || !"OK".equals(result.getCode())) throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            orders.completeCartCleanup(task.orderNo());
+        } catch (RuntimeException failure) {
+            log.warn("event=CART_DEDUCTION_RETRY orderNo={} traceId={} cause={}",
+                    task.orderNo(), task.traceId(), failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    private OrderStore.CartCleanupTask claim() {
+        var task = orders.lockPendingCartCleanup();
+        if (task == null) return null;
+        String trace = TraceContext.isValid(task.traceId()) ? task.traceId() : TraceContext.newId();
+        orders.deferCartCleanup(task.orderNo(), trace);
+        return new OrderStore.CartCleanupTask(task.orderNo(), trace);
     }
 }
