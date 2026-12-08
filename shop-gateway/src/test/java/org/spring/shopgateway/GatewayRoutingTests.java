@@ -61,6 +61,8 @@ class GatewayRoutingTests {
         cases.put("/api/v1/orders/123", "shop-order");
         cases.put("/api/v1/checkout/quotes", "shop-order");
         cases.put("/api/v1/admin/orders/123", "shop-order");
+        cases.put("/api/v1/seckill/orders/123", "shop-order");
+        cases.put("/api/v1/admin/seckill/campaigns", "shop-order");
         cases.put("/api/v1/payment-sessions/123", "shop-pay");
         cases.put("/callbacks/payments/mock", "shop-pay");
         for (var entry : cases.entrySet()) {

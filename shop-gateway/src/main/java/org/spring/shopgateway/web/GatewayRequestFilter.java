@@ -1,6 +1,7 @@
 package org.spring.shopgateway.web;
 
 import org.springframework.core.Ordered;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
@@ -24,6 +25,11 @@ public class GatewayRequestFilter implements WebFilter, Ordered {
     public static final String TRACE_ID = GatewayRequestFilter.class.getName() + ".traceId";
     /** exchange 属性键：保存经过可信代理规则解析的 IP，供 Redis 防刷使用。 */
     public static final String CLIENT_IP = GatewayRequestFilter.class.getName() + ".clientIp";
+    public static final String ATTEMPT_ID = GatewayRequestFilter.class.getName() + ".attemptId";
+    static final String IP_SOURCE = GatewayRequestFilter.class.getName() + ".ipSource";
+    static final String TEST_TAG_HEADER = "X-Test-Tag";
+    @Value("${gateway.observability.test-tags-enabled:false}")
+    private boolean testTagsEnabled;
     private final ClientIpResolver resolver; // 依据真实连接及受控代理链判断来源，不能直接取最左侧请求头。
 
     /** Spring 注入客户端 IP 解析器；本类只整理元信息，不读取请求体或在此认证用户。 */
@@ -44,10 +50,14 @@ public class GatewayRequestFilter implements WebFilter, Ordered {
         String traceId = existing != null ? existing : supplied != null ? supplied : TraceContext.newId();
         // 在后续整理前保存，异常出口也复用同一标识，不在 IP 解析失败时另起第二个编号。
         exchange.getAttributes().put(TRACE_ID, traceId);
-        var access=new GatewayAccessLog(exchange,traceId);
+        exchange.getAttributes().computeIfAbsent(ATTEMPT_ID, key -> java.util.UUID.randomUUID().toString());
+        String testTag = testTagsEnabled ? exchange.getRequest().getHeaders().getFirst(TEST_TAG_HEADER) : null;
+        var access = new GatewayAccessLog(testTag);
         // 必须先解析原始请求中的代理链，再清理并重建下游收到的请求头。
-        String clientIp = resolver.resolve(exchange.getRequest());
+        var resolution = resolver.resolveWithSource(exchange.getRequest());
+        String clientIp = resolution.address();
         exchange.getAttributes().put(CLIENT_IP, clientIp);
+        exchange.getAttributes().put(IP_SOURCE, resolution.source());
         // 即使请求稍后被限流，也能从响应头拿到关联标识。
         exchange.getResponse().getHeaders().set(GatewayRequestHeaders.REQUEST_ID, traceId);
         exchange.getResponse().getHeaders().set(TraceContext.HEADER, traceId);
@@ -60,6 +70,7 @@ public class GatewayRequestFilter implements WebFilter, Ordered {
         });
         var request = exchange.getRequest().mutate().headers(headers -> {
             GatewayRequestHeaders.removeIdentity(headers);
+            headers.remove(TEST_TAG_HEADER);
             // 内部凭据由网关在授权通过、确定目标后逐请求签发，外部提交的值必须先删除。
             headers.remove(org.spring.shopcommon.auth.PermissionCacheKeys.INTERNAL_TOKEN_HEADER);
             // 去掉客户端任意传入的代理头，避免下游再次信任伪造的来源信息。
@@ -80,7 +91,7 @@ public class GatewayRequestFilter implements WebFilter, Ordered {
         // defer 将后续处理器的组装/执行也放进订阅范围；contextWrite 影响其上游的整个处理链。
         // 禁止在 Netty 入口简单 MDC.put 后等待异步完成再 clear，那会串到共享该线程的其他请求。
         return Mono.defer(() -> {
-            log.debug("Gateway request entered; method={}, path={}", request.getMethod(), request.getPath().value());
+            log.debug("Gateway request entered; method={}", request.getMethod());
             return chain.filter(next);
         }).doOnError(error -> access.failed())
                 .doFinally(signal -> access.terminated(next,signal))

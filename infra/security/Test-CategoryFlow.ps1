@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Path $out -Force | Out-Null
 $resultFile=Join-Path $out 'result.json'
 if (Test-Path -LiteralPath $resultFile) { Remove-Item -LiteralPath $resultFile }
 $namespace='test:category:'+ [guid]::NewGuid().ToString('N')
+$gatewayLogs=Join-Path $out ('gateway-'+$namespace.Split(':')[-1])
 $username='cat_'+[guid]::NewGuid().ToString('N').Substring(0,16)
 $name='cat_smoke_'+[guid]::NewGuid().ToString('N').Substring(0,16)
 $processes=[Collections.Generic.List[object]]::new()
@@ -22,6 +23,13 @@ function Read-SharedLog([string]$file) {
     $stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     $reader=[IO.StreamReader]::new($stream)
     try {return $reader.ReadToEnd()} finally {$reader.Dispose()}
+}
+function Test-GatewayAccess($records,[string]$traceId,[string]$api,[int]$status=0,[string]$code) {
+    foreach ($record in $records) {
+        if ((!$traceId -or $record.trace_id -ceq $traceId) -and (!$api -or $record.api -ceq $api) -and
+            (!$status -or $record.status -eq $status) -and (!$code -or $record.code -ceq $code)) {return $true}
+    }
+    return $false
 }
 function Sql([string]$service,[string]$sql) {
     $file=switch ($service) {
@@ -40,8 +48,9 @@ function Redis([string]$service,[string[]]$arguments) {
     return $value
 }
 function Start-ServiceTest([string]$module,[string]$jar,[int]$port,[string[]]$extra) {
+    $logDirectory=if ($module -eq 'shop-gateway') {$gatewayLogs} else {"$out/rolling"}
     $javaArguments=@('-jar',(Join-Path $root "$module/target/$jar"),"--server.port=$port",'--spring.docker.compose.enabled=false',
-        '--spring.cloud.nacos.discovery.enabled=false',"--logging.file.path=$out/rolling", "--shop.internal-auth.public-key-location=$internalPublic")+$extra
+        '--spring.cloud.nacos.discovery.enabled=false',"--logging.file.path=$logDirectory", "--shop.internal-auth.public-key-location=$internalPublic")+$extra
     $process=Start-Process $java -ArgumentList $javaArguments -WindowStyle Hidden -PassThru -WorkingDirectory $root `
         -RedirectStandardOutput (Join-Path $out "$module.log") -RedirectStandardError (Join-Path $out "$module-error.log")
     $processes.Add($process)
@@ -272,11 +281,14 @@ try {
     $logsReady=$false
     for($attempt=0;$attempt -lt 30;$attempt++) {
         $productLog=Read-SharedLog (Join-Path $out 'shop-product.log')
-        $gatewayLog=Read-SharedLog (Join-Path $out 'shop-gateway.log')
+        $gatewayLog=Read-SharedLog (Join-Path $gatewayLogs 'gateway-access.log')
+        $gatewayAccess=@($gatewayLog -split '\r?\n' | Where-Object {$_} | ForEach-Object {
+            try { $_ | ConvertFrom-Json -ErrorAction Stop } catch { }
+        } | Where-Object log_type -CEQ 'gateway_access')
         $userLog=Read-SharedLog (Join-Path $out 'shop-user.log')
         if ($productLog -match ($escapedTrace+'.*event=BIZ_OPERATION action=PRODUCT_SALE_STATUS_CHANGE.*outcome=SUCCESS') -and
             $productLog -match ($escapedTrace+'.*event=HTTP_ACCESS') -and
-            $gatewayLog -match ($escapedTrace+'.*event=HTTP_ACCESS') -and
+            (Test-GatewayAccess $gatewayAccess -traceId $trace) -and
             $userLog -match 'event=BIZ_OPERATION action=AUTH_LOGIN.*outcome=SUCCESS' -and
             $userLog -match ($escapedTrace+'.*event=HTTP_ACCESS') -and
             $productLog -match 'event=HTTP_ACCESS.*status=201 code=OK' -and
@@ -288,22 +300,23 @@ try {
             $productLog -match ($rejectedListTrace+'.*event=BIZ_OPERATION action=PRODUCT_LIST.*outcome=REJECTED code=VALIDATION_ERROR') -and
             $productLog -match ($listTrace+'.*event=HTTP_ACCESS method=GET path=/api/v1/products status=200 code=OK') -and
             $productLog -match ($rejectedListTrace+'.*event=HTTP_ACCESS method=GET path=/api/v1/products status=400 code=VALIDATION_ERROR') -and
-            $gatewayLog -match ($listTrace+'.*event=HTTP_ACCESS method=GET path=/api/v1/products status=200') -and
-            $gatewayLog -match ($rejectedListTrace+'.*event=HTTP_ACCESS method=GET path=/api/v1/products status=400') -and
+            (Test-GatewayAccess $gatewayAccess $listTrace 'GET /api/v1/products' 200) -and
+            (Test-GatewayAccess $gatewayAccess $rejectedListTrace 'GET /api/v1/products' 400) -and
             $productLog -match ($skuDetailTrace+'.*event=BIZ_OPERATION action=SKU_DETAIL.*outcome=SUCCESS') -and
             $productLog -match ($hiddenSkuTrace+'.*event=BIZ_OPERATION action=SKU_DETAIL.*outcome=REJECTED code=SKU_NOT_FOUND') -and
             $productLog -match ($skuDetailTrace+'.*event=HTTP_ACCESS method=GET path='+$skuDetailPath+' status=200 code=OK') -and
             $productLog -match ($hiddenSkuTrace+'.*event=HTTP_ACCESS method=GET path='+$skuDetailPath+' status=404 code=SKU_NOT_FOUND') -and
-            $gatewayLog -match ($skuDetailTrace+'.*event=HTTP_ACCESS method=GET path='+$skuDetailPath+' status=200') -and
-            $gatewayLog -match ($hiddenSkuTrace+'.*event=HTTP_ACCESS method=GET path='+$skuDetailPath+' status=404') -and
-            $gatewayLog -match 'event=HTTP_ACCESS.*status=401 code=UNAUTHENTICATED' -and
-            $gatewayLog -match 'event=HTTP_ACCESS.*status=403 code=FORBIDDEN') {$logsReady=$true;break}
+            (Test-GatewayAccess $gatewayAccess $skuDetailTrace 'GET /api/v1/skus/{skuId}' 200) -and
+            (Test-GatewayAccess $gatewayAccess $hiddenSkuTrace 'GET /api/v1/skus/{skuId}' 404) -and
+            (Test-GatewayAccess $gatewayAccess -status 401 -code 'UNAUTHENTICATED') -and
+            (Test-GatewayAccess $gatewayAccess -status 403 -code 'FORBIDDEN')) {$logsReady=$true;break}
         Start-Sleep -Milliseconds 100
     }
     if (!$logsReady) {throw 'Request/business trace logging missing'}
     if ($productLog -match ($listTrace+'.*'+[regex]::Escape($name)) -or
         $gatewayLog -match ($listTrace+'.*'+[regex]::Escape($name))) {throw 'Search keyword leaked into product list logs'}
-    foreach($logText in @($productLog,$gatewayLog,$userLog)) {
+    $gatewayConsoleLog=Read-SharedLog (Join-Path $out 'shop-gateway.log')
+    foreach($logText in @($productLog,$gatewayLog,$gatewayConsoleLog,$userLog)) {
         if ($logText.Contains([string]$login.data.accessToken) -or $logText.Contains([string]$login.data.refreshToken) -or $logText.Contains('FlourCategory123!')) {throw 'Credential leaked into logs'}
     }
     $report=@{passed=$true;realUserLogin=$true;anonymous401=$true;ordinary403=$true;admin201=$true;duplicate409=$true;
@@ -321,7 +334,7 @@ try {
         if ($inventoryLog -notmatch ($stockTrace+'.*event=BIZ_OPERATION action=STOCK_BATCH_RECEIVE bizId='+$receipt.data.batchId+' userId='+$userId+' outcome=SUCCESS') -or
             $inventoryLog -notmatch ($stockTrace+'.*event=HTTP_ACCESS method=POST path='+$inventoryPath+' status=201') -or
             $productLog -notmatch ($stockTrace+'.*event=HTTP_ACCESS method=GET path=/internal/v1/products/skus/'+$inventorySkuId+'/stock-metadata status=200') -or
-            $gatewayLog -notmatch ($stockTrace+'.*event=HTTP_ACCESS method=POST path='+$inventoryPath+' status=201')) {throw 'Inventory trace logs incomplete'}
+            !(Test-GatewayAccess $gatewayAccess $stockTrace ('POST '+$inventoryPath) 201)) {throw 'Inventory trace logs incomplete'}
         $report.inventoryReceipt201=$true
         $report.inventoryReplay200=$true
         $report.inventoryPermissionsVerified=$true

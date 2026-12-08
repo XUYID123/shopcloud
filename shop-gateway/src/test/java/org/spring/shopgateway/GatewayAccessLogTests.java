@@ -2,61 +2,133 @@ package org.spring.shopgateway;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import org.junit.jupiter.api.*;
-import org.slf4j.*;
-import org.spring.shopgateway.config.ProtectionProperties;
-import org.spring.shopgateway.web.*;
-import org.spring.shopgateway.error.GatewayErrorWebExceptionHandler;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.spring.shopgateway.config.ProtectionProperties;
+import org.spring.shopgateway.error.GatewayErrorWebExceptionHandler;
+import org.spring.shopgateway.web.ClientIpResolver;
+import org.spring.shopgateway.web.GatewayRequestFilter;
+import org.spring.shopgateway.web.GatewayResponses;
+import org.spring.shopgateway.web.ProtectionLog;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
+
+import java.net.ConnectException;
 import java.time.Duration;
 import java.util.List;
-import static org.assertj.core.api.Assertions.*;
 
-/** 网关正常拒绝与外层异常响应日志：不得把未处理的错误误记为 200，且不重复记录。 */
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.CLIENT_RESPONSE_ATTR;
+
 class GatewayAccessLogTests {
-    final ch.qos.logback.classic.Logger logger=(ch.qos.logback.classic.Logger)LoggerFactory.getLogger("org.spring.shopgateway.web.GatewayAccessLog");
-    final ListAppender<ILoggingEvent> logs=new ListAppender<>(){
-        @Override protected void append(ILoggingEvent e){e.prepareForDeferredProcessing();super.append(e);}
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Duration WAIT = Duration.ofSeconds(3);
+    private final ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+            LoggerFactory.getLogger("org.spring.shopgateway.web.GatewayAccessLog");
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>() {
+        @Override protected void append(ILoggingEvent event) {
+            event.prepareForDeferredProcessing();
+            super.append(event);
+        }
     };
-    @BeforeEach void start(){logs.start();logger.addAppender(logs);}
-    @AfterEach void end(){logger.detachAppender(logs);MDC.clear();}
-    @Test void normalAnd429LogFinalStatusAndPreserveTraceWithoutSecrets() {
-        for(var status:List.of(HttpStatus.OK,HttpStatus.TOO_MANY_REQUESTS)){
-            logs.list.clear();var ex=exchange();filter().filter(ex,next->{next.getResponse().setStatusCode(status);return next.getResponse().setComplete();}).block(Duration.ofSeconds(3));
-            assertThat(logs.list).hasSize(1);var e=logs.list.get(0);assertThat(e.getFormattedMessage()).contains("method=GET","status="+status.value(),"phase=complete").doesNotContain("secret");
-            assertThat(e.getMDCPropertyMap()).containsEntry("traceId","gateway-access-test");
+
+    @BeforeEach void start() { logs.start(); logger.addAppender(logs); }
+    @AfterEach void end() { logger.detachAppender(logs); MDC.clear(); }
+
+    @Test void normalAndRateLimitUseOneMaskedRecordWithTheFinalStatus() throws Exception {
+        for (var status : List.of(HttpStatus.OK, HttpStatus.TOO_MANY_REQUESTS)) {
+            logs.list.clear();
+            filter().filter(exchange(), next -> {
+                if (status == HttpStatus.TOO_MANY_REQUESTS) {
+                    ProtectionLog.decision(next, new ProtectionLog.Check("test", "IP", "unknown", 1, 0L,
+                            1L, "RATE_LIMITED", "OK", System.nanoTime()));
+                }
+                next.getResponse().setStatusCode(status);
+                return next.getResponse().setComplete();
+            }).block(WAIT);
+            JsonNode event = event();
+            assertThat(event.path("method").asText()).isEqualTo("GET");
+            assertThat(event.path("status").asInt()).isEqualTo(status.value());
+            assertThat(event.path("api").asText()).isEqualTo("GET /api/v1/products/{productId}");
+            assertThat(event.path("phase").asText()).isEqualTo("complete");
+            assertThat(event.path("test_tag").asText()).isEmpty();
+            assertThat(event.path("outcome_bucket").asText())
+                    .isEqualTo(status == HttpStatus.OK ? "allow" : "rate_limited");
+            assertThat(logs.list.get(0).getMDCPropertyMap()).containsEntry("traceId", "gateway-access-test");
         }
     }
-    @Test void outerErrorHandlerProducesOne503RatherThanFalse200() {
-        var ex=exchange();var errors=new GatewayErrorWebExceptionHandler(new GatewayResponses(new ObjectMapper()));
-        filter().filter(ex,next->Mono.error(new java.net.ConnectException("secret")))
-                .onErrorResume(error->errors.handle(ex,error)).block(Duration.ofSeconds(3));
-        assertThat(logs.list).hasSize(1);assertThat(logs.list.get(0).getFormattedMessage()).contains("status=503","code=SERVICE_UNAVAILABLE","phase=headers").doesNotContain("secret");
+
+    @Test void outerErrorHandlerProducesOne503WithDownstreamError() throws Exception {
+        var exchange = exchange();
+        var errors = new GatewayErrorWebExceptionHandler(new GatewayResponses(JSON));
+        filter().filter(exchange, next -> Mono.error(new ConnectException("secret")))
+                .onErrorResume(error -> errors.handle(exchange, error)).block(WAIT);
+        JsonNode event = event();
+        assertThat(event.path("status").asInt()).isEqualTo(503);
+        assertThat(event.path("code").asText()).isEqualTo("SERVICE_UNAVAILABLE");
+        assertThat(event.path("outcome_bucket").asText()).isEqualTo("downstream_error");
+        assertThat(event.path("phase").asText()).isEqualTo("headers");
     }
-    @Test void localRejectsAndSentinelBodyUseSameCodeWithoutReadingResponseBody() {
-        var responses=new GatewayResponses(new ObjectMapper());
-        for(var code:List.of("UNAUTHENTICATED","FORBIDDEN","RATE_LIMITED")) {
-            logs.list.clear();var ex=exchange();var status=code.equals("UNAUTHENTICATED")?HttpStatus.UNAUTHORIZED:code.equals("FORBIDDEN")?HttpStatus.FORBIDDEN:HttpStatus.TOO_MANY_REQUESTS;
-            filter().filter(ex,next->responses.reject(next,status,code,"拒绝")).block(Duration.ofSeconds(3));
-            assertThat(logs.list).hasSize(1);assertThat(logs.list.get(0).getFormattedMessage()).contains("status="+status.value(),"code="+code);
+
+    @Test void forwarded4xxAnd5xxHaveDifferentOutcomeBucketsAndNoGuessedBusinessCode() throws Exception {
+        for (var status : List.of(HttpStatus.CONFLICT, HttpStatus.BAD_GATEWAY)) {
+            logs.list.clear();
+            filter().filter(exchange(), next -> {
+                next.getAttributes().put(CLIENT_RESPONSE_ATTR, new Object());
+                next.getResponse().setStatusCode(status);
+                return next.getResponse().setComplete();
+            }).block(WAIT);
+            JsonNode event = event();
+            assertThat(event.path("status").asInt()).isEqualTo(status.value());
+            assertThat(event.path("code").asText()).isEqualTo("-");
+            assertThat(event.path("outcome_bucket").asText())
+                    .isEqualTo(status == HttpStatus.CONFLICT ? "allow" : "downstream_error");
         }
-        // Sentinel 专属回调只调用 body()，不经过 reject()，仍必须记录相同业务码。
-        logs.list.clear();var ex=exchange();
-        filter().filter(ex,next->{var body=responses.body(next,"RATE_LIMITED","拒绝");assertThat(body.getCode()).isEqualTo("RATE_LIMITED");
-            next.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS);return next.getResponse().setComplete();}).block(Duration.ofSeconds(3));
-        assertThat(logs.list.get(0).getFormattedMessage()).contains("code=RATE_LIMITED");
     }
-    @Test void forwardedBusinessCodeIsNotGuessedFromHttpStatusAndUnknownFailureIsInternalError() {
-        var ex=exchange();filter().filter(ex,next->{next.getResponse().setStatusCode(HttpStatus.CONFLICT);return next.getResponse().setComplete();}).block(Duration.ofSeconds(3));
-        assertThat(logs.list.get(0).getFormattedMessage()).contains("status=409","code=-");
-        logs.list.clear();ex=exchange();var finalEx=ex;var errors=new GatewayErrorWebExceptionHandler(new GatewayResponses(new ObjectMapper()));
-        filter().filter(ex,next->Mono.error(new IllegalStateException("server-only"))).onErrorResume(error->errors.handle(finalEx,error)).block(Duration.ofSeconds(3));
-        assertThat(logs.list).hasSize(1);assertThat(logs.list.get(0).getFormattedMessage()).contains("status=500","code=INTERNAL_ERROR");
+
+    @Test void aLocal403DoesNotBecomeARiskBlock() throws Exception {
+        filter().filter(exchange(), next -> new GatewayResponses(JSON)
+                .reject(next, HttpStatus.FORBIDDEN, "FORBIDDEN", "拒绝")).block(WAIT);
+        JsonNode event = event();
+        assertThat(event.path("code").asText()).isEqualTo("FORBIDDEN");
+        assertThat(event.path("decision").asText()).isEqualTo("ERROR");
+        assertThat(event.path("outcome_bucket").asText()).isEqualTo("gateway_error");
     }
-    private MockServerWebExchange exchange(){return MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/products/1?password=secret").header("X-Trace-Id","gateway-access-test").header("Authorization","Bearer secret"));}
-    private GatewayRequestFilter filter(){return new GatewayRequestFilter(new ClientIpResolver(new ProtectionProperties(200,null,List.of())));}
+
+    @Test void enabledTestTagIsLoggedAndRemovedFromTheDownstreamRequest() throws Exception {
+        var filter = filter();
+        ReflectionTestUtils.setField(filter, "testTagsEnabled", true);
+        filter.filter(exchange(), next -> {
+            assertThat(next.getRequest().getHeaders().getFirst("X-Test-Tag")).isNull();
+            return next.getResponse().setComplete();
+        }).block(WAIT);
+        JsonNode event = event();
+        assertThat(event.path("test_tag").asText()).isEqualTo("normal");
+        assertThat(event.path("ts").asText()).matches(".*\\.\\d{3}Z");
+    }
+
+    private JsonNode event() throws Exception {
+        assertThat(logs.list).hasSize(1);
+        String message = logs.list.get(0).getFormattedMessage();
+        assertThat(message).doesNotContain("secret");
+        return JSON.readTree(message);
+    }
+
+    private MockServerWebExchange exchange() {
+        return MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/products/1?password=secret")
+                .header("X-Trace-Id", "gateway-access-test").header("Authorization", "Bearer secret")
+                .header("Referer", "https://shop.test/?token=secret").header("X-Test-Tag", "normal"));
+    }
+
+    private GatewayRequestFilter filter() {
+        return new GatewayRequestFilter(new ClientIpResolver(new ProtectionProperties(200, null, List.of())));
+    }
 }

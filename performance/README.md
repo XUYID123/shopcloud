@@ -1,5 +1,7 @@
 # 商城容量场景
 
+网关 Redis、Sentinel、购物车限流、故障保护与对账可使用[网关限流实测脚本](gateway/README.md)。
+
 在隔离压测环境使用固定版本 k6。脚本采用 [到达率执行器](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/)和独立延迟指标。 `dropped_iterations` 计入门槛，库存完成时间独立于下单受理时间。
 
 ```powershell

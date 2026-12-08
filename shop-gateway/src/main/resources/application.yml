@@ -60,7 +60,7 @@ spring:
             - id: shop-order-api
               uri: lb://shop-order
               predicates:
-                - Path=/api/v1/orders,/api/v1/orders/**,/api/v1/checkout/**,/api/v1/admin/orders,/api/v1/admin/orders/**
+                - Path=/api/v1/orders,/api/v1/orders/**,/api/v1/checkout/**,/api/v1/admin/orders,/api/v1/admin/orders/**,/api/v1/seckill/**,/api/v1/admin/seckill/**
             - id: shop-pay-api
               uri: lb://shop-pay
               predicates:

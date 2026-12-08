@@ -14,3 +14,6 @@ __pycache__/
 # Generated order-flow film and visual review outputs
 /media/order-flow/renders/
 /media/order-flow/review/
+
+# Local agent session state and workspace memory
+/.workbuddy-ai/

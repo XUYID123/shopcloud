@@ -53,10 +53,11 @@ public class RedisAbuseLimiter {
                                     Long.toString(properties.banDuration().toMillis())))
                     // 空结果属于检查失败，交给过滤器按依赖故障处理，不能默认放行。
                     .next().switchIfEmpty(Mono.error(new IllegalStateException("Empty Redis limiter response")))
-                    // Lua 返回 [是否放行, 等待毫秒, 是否封禁]；毫秒向上取整为 Retry-After 秒数。
+                    // Lua 额外报告窗口占用数；毫秒向上取整为 Retry-After 秒数。
                     .map(values -> new Decision(((Number) values.get(0)).longValue() == 1,
                             (((Number) values.get(1)).longValue() + 999) / 1000,
-                            ((Number) values.get(2)).longValue() == 1, false))
+                            ((Number) values.get(2)).longValue() == 1, false,
+                            ((Number) values.get(3)).longValue()))
                     // 超时以响应式异常交给调用方；此处不阻塞线程，也不自行订阅。
                     .timeout(properties.redisTimeout());
         });
@@ -80,10 +81,10 @@ public class RedisAbuseLimiter {
      * @param banned 是否命中临时封禁，而非仅达到窗口额度
      * @param unavailable 是否检查失败；由过滤器在异常兜底时构造，不由 Lua 返回
      */
-    public record Decision(boolean allowed, long retryAfterSeconds, boolean banned, boolean unavailable) {
+    public record Decision(boolean allowed, long retryAfterSeconds, boolean banned, boolean unavailable, long count) {
         /** 所有适用策略均通过时使用的汇总结果。 */
         public static Decision permitted() {
-            return new Decision(true, 0, false, false);
+            return new Decision(true, 0, false, false, -1);
         }
     }
 }

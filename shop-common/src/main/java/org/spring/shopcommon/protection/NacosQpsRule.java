@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import java.util.function.Consumer;
 
 /** Explicit opt-in source for a single bounded QPS rule. */
 public final class NacosQpsRule implements AutoCloseable {
@@ -28,11 +29,17 @@ public final class NacosQpsRule implements AutoCloseable {
     private final ScheduledExecutorService poller;
     private final String dataId;
     private final IntConsumer apply;
+    private final Consumer<Boolean> onFailure;
     private int lastApplied;
     private boolean degraded;
 
     public static NacosQpsRule open(String addresses, String namespace, String username, String password,
                                    String dataId, IntConsumer apply) throws NacosException {
+        return open(addresses, namespace, username, password, dataId, apply, refresh -> { });
+    }
+
+    public static NacosQpsRule open(String addresses, String namespace, String username, String password,
+                                   String dataId, IntConsumer apply, Consumer<Boolean> onFailure) throws NacosException {
         var properties = new Properties();
         properties.setProperty("serverAddr", addresses);
         properties.setProperty("namespace", namespace);
@@ -40,10 +47,17 @@ public final class NacosQpsRule implements AutoCloseable {
             properties.setProperty("username", username);
             properties.setProperty("password", password);
         }
-        ConfigService service = NacosFactory.createConfigService(properties);
+        ConfigService service;
         try {
-            return new NacosQpsRule(service, dataId, apply);
+            service = NacosFactory.createConfigService(properties);
+        } catch (NacosException failure) {
+            onFailure.accept(false);
+            throw failure;
+        }
+        try {
+            return new NacosQpsRule(service, dataId, apply, onFailure);
         } catch (IllegalStateException | NacosException failure) {
+            onFailure.accept(false);
             try {
                 service.shutDown();
             } catch (NacosException closeFailure) {
@@ -53,10 +67,12 @@ public final class NacosQpsRule implements AutoCloseable {
         }
     }
 
-    private NacosQpsRule(ConfigService service, String dataId, IntConsumer apply) throws NacosException {
+    private NacosQpsRule(ConfigService service, String dataId, IntConsumer apply,
+                         Consumer<Boolean> onFailure) throws NacosException {
         this.service = service;
         this.dataId = dataId;
         this.apply = apply;
+        this.onFailure = onFailure;
         load();
         poller = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "nacos-qps-" + dataId);
@@ -72,6 +88,7 @@ public final class NacosQpsRule implements AutoCloseable {
             if (degraded) LOG.info("event=NACOS_RULE_RECOVERED dataId={}", dataId);
             degraded = false;
         } catch (IllegalStateException | NacosException failure) {
+            onFailure.accept(true);
             if (!degraded) LOG.warn("event=NACOS_RULE_RETAINED dataId={} qps={}", dataId, lastApplied);
             degraded = true;
         }

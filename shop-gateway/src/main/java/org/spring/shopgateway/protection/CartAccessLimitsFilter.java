@@ -6,6 +6,7 @@ import org.spring.shopgateway.auth.application.GatewayAccessService;
 import org.spring.shopgateway.web.GatewayRequestFilter;
 import org.spring.shopgateway.config.ProtectionProperties;
 import org.spring.shopgateway.web.GatewayResponses;
+import org.spring.shopgateway.web.ProtectionLog;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
@@ -28,7 +29,7 @@ import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.G
 @Component
 @ConditionalOnProperty(prefix = "gateway.auth", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class CartAccessLimitsFilter implements GlobalFilter, Ordered {
-    private static final RedisScript<Long> BUCKET = RedisScript.of("""
+    private static final RedisScript<List> BUCKET = RedisScript.of("""
             local now = redis.call('TIME')
             local millis = now[1] * 1000 + math.floor(now[2] / 1000)
             local old = redis.call('HMGET', KEYS[1], 'tokens', 'millis')
@@ -42,8 +43,8 @@ public class CartAccessLimitsFilter implements GlobalFilter, Ordered {
             end
             redis.call('HSET', KEYS[1], 'tokens', tokens, 'millis', millis)
             redis.call('PEXPIRE', KEYS[1], 15000)
-            return allowed
-            """, Long.class);
+            return {allowed, math.floor(tokens / 1000)}
+            """, List.class);
 
     private final ReactiveStringRedisTemplate redis;
     private final GatewayResponses responses;
@@ -70,8 +71,26 @@ public class CartAccessLimitsFilter implements GlobalFilter, Ordered {
         String subject = guest ? exchange.getAttributeOrDefault(GatewayRequestFilter.CLIENT_IP, "unknown") : identity.userId();
         String category = guest ? "guest" : read ? "read" : "write";
         String key = keyPrefix + InternalJwtProtocol.digest(category + ":" + subject);
-        return redis.execute(BUCKET, List.of(key), List.of(Integer.toString(rate), Integer.toString(capacity)))
-                .next().defaultIfEmpty(-1L).timeout(Duration.ofMillis(80)).onErrorReturn(-1L)
+        String rule = "cart_" + category;
+        String dimension = guest ? "IP" : "USER";
+        String logKey = guest ? subject : InternalJwtProtocol.digest("user:" + subject);
+        return Mono.defer(() -> {
+            long started = System.nanoTime();
+            return redis.execute(BUCKET, List.of(key), List.of(Integer.toString(rate), Integer.toString(capacity)))
+                    .next().switchIfEmpty(Mono.error(new IllegalStateException("Empty cart limiter response")))
+                    .timeout(Duration.ofMillis(80))
+                    .map(values -> {
+                        long allowed = ((Number) values.get(0)).longValue();
+                        long remaining = ((Number) values.get(1)).longValue();
+                        ProtectionLog.decision(exchange, new ProtectionLog.Check(rule, dimension, logKey, capacity,
+                                remaining, null, allowed == 1 ? "ALLOW" : "RATE_LIMITED", "OK", started));
+                        return allowed;
+                    }).onErrorResume(error -> {
+                        ProtectionLog.decision(exchange, new ProtectionLog.Check(rule, dimension, logKey, capacity,
+                                null, null, "ERROR", ProtectionLog.failureResult(error), started));
+                        return Mono.just(-1L);
+                    });
+        })
                 .flatMap(result -> {
                     if (result == 1) return chain.filter(exchange);
                     if (result == 0) return responses.reject(exchange, HttpStatus.TOO_MANY_REQUESTS,

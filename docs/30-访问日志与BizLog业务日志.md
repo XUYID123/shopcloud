@@ -16,7 +16,7 @@
 | ServletAccessLog | 在既有 TraceServletFilter 中观察同步/异步请求结束，输出一次访问日志 |
 | LogValues | 只接收标量、长度限制 256 字符、控制字符和空白替换，不自动打印对象 |
 
-网关新增 GatewayAccessLog，由 GatewayRequestFilter 的 Reactor 回调触发，不使用同步业务切面。
+网关的 GatewayAccessLog 由 GatewayRequestFilter 的 Reactor 回调触发。2026-12-02 起，网关的访问、限流判定及组件日志采用 JSON Lines。字段、运行命令与报告见[网关限流观测](../performance/gateway/README.md)。
 
 ## 使用 @BizLog
 
@@ -56,10 +56,9 @@ userId 只读取 InternalAuthenticationFilter 验签后设置的 InternalIdentit
 
 ## 访问日志
 
-普通请求示例（服务名、线程与 Trace ID 由公共 Pattern 添加）：
+Servlet 请求示例（服务名、线程与 Trace ID 由公共 Pattern 添加）：
 
 ```text
-INFO [shop-gateway] [reactor-http-nio-3] [abc123] ... event=HTTP_ACCESS method=PUT path=/api/v1/admin/products/10001/sale-status status=200 routeId=shop-product-api durationMs=25 outcome=COMPLETE phase=complete
 INFO [shop-product] [http-nio-8082-exec-1] [abc123] ... event=BIZ_OPERATION action=PRODUCT_SALE_STATUS_CHANGE bizId=10001 userId=42 outcome=SUCCESS code=- durationMs=12
 INFO [shop-product] [http-nio-8082-exec-1] [abc123] ... event=HTTP_ACCESS method=PUT path=/api/v1/admin/products/10001/sale-status status=200 userId=42 durationMs=18 outcome=COMPLETE
 ```
@@ -67,9 +66,9 @@ INFO [shop-product] [http-nio-8082-exec-1] [abc123] ... event=HTTP_ACCESS method
 HTTP 的 COMPLETE 表示处理链正常完成，不能理解为业务成功；400/401/403/404/409/429/503 都可能正常完成 HTTP 错误响应。业务结果以 BIZ_OPERATION.outcome 为准。
 
 - Servlet：同步请求在过滤链返回时输出；异步请求注册 AsyncListener，等待 onComplete 后输出。共享一次性标记避免分派/回调重复输出。未处理异常若尚无错误状态，按 500 记录；这类日志是过滤链观察结果，不保证包含容器最终网络发送耗时。
-- 网关：正常响应和取消在 doFinally 中输出。外层 ErrorWebExceptionHandler/Sentinel 的错误响应不在内部过滤链中，使用原响应 beforeCommit 回调获得最终错误状态，标记 phase=headers；此时 durationMs 截止到响应头提交，不能解释为响应体传输完毕。
+- 网关正常响应和取消在 doFinally 中输出。外层 ErrorWebExceptionHandler/Sentinel 使用 beforeCommit 记录最终错误状态，phase 为 headers，gateway_latency_ms 截止响应头提交。
 - 网关取消标记 CANCELLED；若尚无状态，记录 0，避免伪造成功或已发送的 HTTP 状态。已提交响应后传输异常保留已提交状态并标记 ERROR。
-- 访问日志只记录方法、无查询串的路径、状态、耗时及路由/可信用户 ID，不读取或缓存请求体，不打印 Authorization、内部 JWT、Refresh Token 或完整查询参数。
+- 网关以路由模板聚合 API，其他已匹配路由使用路由标识。日志中记录可信代理解析的 IP、验签用户和自报设备的摘要、UA 类别和 Referer 是否存在。访问日志不读取业务请求体，也不记录 Authorization、内部 JWT、Refresh Token 或完整查询参数。
 
 ## 异常与输出
 
@@ -84,6 +83,8 @@ BusinessException 新增 (ErrorCode, Throwable) 构造器，允许保留依赖�
 访问日志已在 [31 文档](31-业务异常码与访问日志统一.md) 中补充 code 字段：MVC 与过滤器记录响应业务码，网关仅记录自身生成的业务码，正常转发的下游业务码通过 Trace ID 到下游日志关联。
 
 共用 Logback 保留 [%X{traceId}]、UTF-8、按日期/100MB 滚动、保留 14 天/总量 2GB。控制台和文件各增加 8192 条有界 AsyncAppender 队列，neverBlock=true，避免调用线程等待日志落盘；事件入队时捕获 MDC。队列满会丢日志，关闭最多等待 3 秒，不保证异常断电时全部落盘。
+
+网关 JSON Lines 写入 logging.file.path 下的 gateway-access.log，按 UTC 日期和 100 MB 滚动归档。它使用独立的 8192 条异步队列，关闭最多等待 5 秒。测试按全量记录配置，通过客户端对账发现缺失或重复。超出队列容量时可能丢记录。
 
 默认 INFO 即可看到访问与关键业务日志。临时排查查询业务日志可在原配置中设置：
 

@@ -31,24 +31,30 @@ public class ClientIpResolver {
      * GatewayRequestFilter 必须在清理原始代理头之前调用本方法，并把结果保存为 CLIENT_IP。
      */
     public String resolve(ServerHttpRequest request) {
+        return resolveWithSource(request).address();
+    }
+
+    record Resolution(String address, String source) { }
+
+    Resolution resolveWithSource(ServerHttpRequest request) {
         InetSocketAddress peer = request.getRemoteAddress();
         if (peer == null || peer.getAddress() == null) {
             // 无法识别来源时共用保守的 unknown 额度，不从请求头随意获取 IP。
-            return "unknown";
+            return new Resolution("unknown", "UNKNOWN");
         }
         String originalPeer = peer.getAddress().getHostAddress();
         if (!trusted(peer)) {
             // 直连客户端无法通过伪造 X-Forwarded-For 切换 Redis 计数桶。
-            return originalPeer;
+            return new Resolution(originalPeer, "PEER");
         }
         // 合并多个同名头；限制总长度和跳数，避免解析过大的代理链。
         String forwarded = String.join(",", request.getHeaders().getOrEmpty("X-Forwarded-For"));
         if (forwarded.isBlank() || forwarded.length() > 2048) {
-            return originalPeer;
+            return new Resolution(originalPeer, "PEER");
         }
         String[] hops = forwarded.split(",", -1);
         if (hops.length > 20) {
-            return originalPeer;
+            return new Resolution(originalPeer, "PEER");
         }
         // X-Forwarded-For 越靠右越接近网关。遇到首个不可信节点即停止，
         // 更左侧的内容可能是该节点自行伪造的，不能直接取最左边作为客户端。
@@ -57,16 +63,16 @@ public class ClientIpResolver {
             // 只接受 IPv4/IPv6 字面量，不进行 DNS 查询；非法链回退到连接对端。
             byte[] literal = NetUtil.createByteArrayFromIpAddressString(hops[i].trim());
             if (literal == null) {
-                return originalPeer;
+                return new Resolution(originalPeer, "PEER");
             }
             try {
                 current = new InetSocketAddress(InetAddress.getByAddress(literal), 0);
             } catch (UnknownHostException impossible) {
-                return originalPeer;
+                return new Resolution(originalPeer, "PEER");
             }
         }
         // 使用解析后的地址文本，减少同一 IP 的不同写法造成的计数差异。
-        return current.getAddress().getHostAddress();
+        return new Resolution(current.getAddress().getHostAddress(), "TRUSTED_X_FORWARDED_FOR");
     }
 
     /** 空的可信代理列表不会匹配任何地址。 */

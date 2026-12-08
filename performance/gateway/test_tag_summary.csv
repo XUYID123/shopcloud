@@ -1,0 +1,17 @@
+scenario,test_tag,sent,allow,rate_limited,risk_blocked,challenge,downstream_error,gateway_error,diff,d1_false_limit_ratio,d2_block_ratio
+ALL,brush_bot_feature,500,69,431,0,0,0,0,0,,0.862
+ALL,brush_distributed,5000,5000,0,0,0,0,0,0,,0.0
+ALL,brush_ip_limit,1000,120,880,0,0,0,0,0,,0.88
+ALL,brush_user_limit,1500,240,1260,0,0,0,0,0,,0.84
+ALL,burst,200,0,80,0,0,0,120,0,,
+ALL,fallback_redis_down,600,0,0,0,0,0,600,0,,
+ALL,normal,600,600,0,0,0,0,0,0,0.0,
+T1,normal,300,300,0,0,0,0,0,0,0.0,
+T2,brush_user_limit,600,120,480,0,0,0,0,0,,0.8
+T3,brush_ip_limit,1000,120,880,0,0,0,0,0,,0.88
+T4,brush_distributed,5000,5000,0,0,0,0,0,0,,0.0
+T5,brush_bot_feature,500,69,431,0,0,0,0,0,,0.862
+T7,fallback_redis_down,600,0,0,0,0,0,600,0,,
+T8,burst,200,0,80,0,0,0,120,0,,
+T9,brush_user_limit,900,120,780,0,0,0,0,0,,0.8666666666666667
+T9,normal,300,300,0,0,0,0,0,0,0.0,
