@@ -65,6 +65,16 @@ public class SeckillController {
                 .body(Result.success(result.data()));
     }
 
+    @GetMapping("/api/v1/seckill/campaigns/{campaignId}")
+    public ResponseEntity<Result<SeckillService.CampaignView>> campaignDetail(
+            HttpServletRequest request,
+            @PathVariable("campaignId") String campaignId) {
+        owner(request);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(Result.success(seckill.findCampaign(campaignId)));
+    }
+
     @GetMapping("/api/v1/seckill/orders/{requestId}")
     public ResponseEntity<Result<SeckillService.RequestView>> detail(
             HttpServletRequest request,

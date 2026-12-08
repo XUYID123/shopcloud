@@ -178,6 +178,13 @@ public class SeckillService implements SeckillOrderCompensator {
         return toView(found);
     }
 
+    public CampaignView findCampaign(String campaignId) {
+        if (!TradeEvents.validOrderNo(campaignId)) throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        var found = database(() -> store.findCampaign(campaignId));
+        if (found == null) throw new BusinessException(ErrorCode.NOT_FOUND);
+        return toView(found);
+    }
+
     public void receive(String tag, MessageEvent message) {
         var event = events.decode(tag, message);
         String trace = event.traceId() == null ? TraceContext.newId() : event.traceId();

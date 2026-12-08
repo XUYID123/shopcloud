@@ -309,6 +309,19 @@ class SeckillIntegrationTests {
                 .build();
         var resp = http.send(req, HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode()).isEqualTo(201);
+
+        // The advertised Location must resolve to the campaign resource.
+        String detailPath = "/api/v1/seckill/campaigns/" + campaignId;
+        var detailReq = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + detailPath))
+                .header(InternalJwtProtocol.HEADER, signUserJwt(adminId, "GET", detailPath))
+                .GET()
+                .build();
+        var detail = http.send(detailReq, HttpResponse.BodyHandlers.ofString());
+        assertThat(detail.statusCode()).isEqualTo(200);
+        JsonNode detailData = json.readTree(detail.body()).path("data");
+        assertThat(detailData.path("campaignId").asText()).isEqualTo(campaignId);
+        assertThat(detailData.path("totalQuota").asInt()).isEqualTo(quota);
+        assertThat(detailData.path("maxPerUser").asInt()).isEqualTo(maxPerUser);
     }
 
     private HttpResponse<String> submitSeckill(long userId, String key, String campaignId, String addressId, int qty)

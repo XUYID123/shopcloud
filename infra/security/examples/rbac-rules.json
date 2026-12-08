@@ -138,6 +138,13 @@
       "match": "ALL"
     },
     {
+      "id": "seckill-campaign-read",
+      "endpoint": {"methods": ["GET"], "paths": ["/api/v1/seckill/campaigns/{campaignId}"]},
+      "routeIds": ["shop-order-api"],
+      "permissions": ["inventory:write"],
+      "match": "ALL"
+    },
+    {
       "id": "seckill-order-create",
       "endpoint": {"methods": ["POST"], "paths": ["/api/v1/seckill/orders"]},
       "routeIds": ["shop-order-api"],
