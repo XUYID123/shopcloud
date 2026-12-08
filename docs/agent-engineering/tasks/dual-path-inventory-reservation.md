@@ -4,6 +4,8 @@
 
 ## 方案审查
 
+定序点从 MQ 前移到同步行锁与 Redis 单线程的取舍见 [ADR-0006](../decisions/0006-inventory-ordering-point.md)。
+
 - MySQL REQUIRED（同步预占）。`shop-inventory` 的 `POST /internal/v1/inventory/reservations` 在 `READ_COMMITTED` 本地事务内复用 `plan()` 与既有 FEFO 批次锁定：先按 SKU 升序锁汇总，再按到期日和批次 ID 锁可售批次，全订单一次算完再写分配、差额与流水，任一 SKU 不足时整体拒绝、不留部分写入。同一 `orderNo` 携带相同 `requestHash` 直接重放既有预占结果，不同 `requestHash` 返回 409 `IDEMPOTENCY_CONFLICT`。同步路径不写 `rocketmq_outbox`，避免与异步 `RESERVE` 重复执行；释放仍复用原有 `InventoryReleaseRequested` 消费者，无需新增状态。
 - MySQL REQUIRED（订单侧状态机）。下单仍在事务 1 内锁用户配额、复核报价版本、写订单与幂等绑定并提交为 `PREPARING`；同步预占在事务外执行，避免长事务占用行锁。结果为 `RESERVED` 时推进 `UNPAID` 并登记 15 分钟支付期限；`REJECTED` 时置 `FAILED` 并归还配额；超时或 5xx 等结果不明时立即调用 `timeoutPreparing(orderNo, RESERVE_TIMEOUT)` 进入 `CLOSING`，由既有 `PAYMENT_CLOSE → CLOSED → RELEASE` 回收，不猜测库存是否已扣减。`CLOSING` 与 `PREPARING` 在查询接口同样返回 202。
 - MySQL REQUIRED（秒杀）。订单 Flyway V7 放开 `order_main.quote_id` 为可空并新增 `seckill_campaign_id`，新建 `seckill_campaign` 与 `seckill_request`。`seckill_request` 以 `(user_id, idempotency_key)` 和 `order_no` 双唯一键约束幂等，`redis_compensated` 与状态、`updated_at` 组成补偿扫描索引。状态为 `ACCEPTED → ORDER_CREATED`，失败或关单进入 `FAILED`、`CLOSED`；`FAILED`、`CLOSED` 且未补偿的行是 Redis 回补的唯一依据。

@@ -29,4 +29,4 @@
 
 ## 相关链路
 
-同步 FEFO 预占与秒杀前置扣减在本文的异步预占之上并存，默认关闭，接口、开关与验收见[库存预占双链路](dual-path-inventory-reservation.md)。两者共用同一套批次账本和释放消费者，`RELEASE` 对同步预占同样有效。
+同步 FEFO 预占与秒杀前置扣减在本文的异步预占之上并存，默认关闭，接口、开关与验收见[库存预占双链路](dual-path-inventory-reservation.md)。两者共用同一套批次账本和释放消费者，`RELEASE` 对同步预占同样有效。定序点取舍见 [ADR-0006](../decisions/0006-inventory-ordering-point.md)。
