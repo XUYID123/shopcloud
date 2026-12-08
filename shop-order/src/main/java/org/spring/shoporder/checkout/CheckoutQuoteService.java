@@ -96,6 +96,17 @@ public class CheckoutQuoteService {
         return InternalJwtProtocol.digest(snapshot(readBasis(userId, addressId, items)));
     }
 
+    public ResolvedOrderBasis resolveOrderBasis(long userId, long addressId, List<PurchaseItems.Item> requested) {
+        var basis = readBasis(userId, addressId, requested);
+        return new ResolvedOrderBasis(
+                snapshot(basis.address()),
+                basis.items().stream().map(i -> new ResolvedItem(i.product(), i.quantity())).toList(),
+                FREIGHT_RULE);
+    }
+
+    public record ResolvedItem(ProductQuote.Line product, int quantity) { }
+    public record ResolvedOrderBasis(String addressSnapshotJson, List<ResolvedItem> items, String freightRule) { }
+
     private QuoteBasis readBasis(long userId, long addressId, List<PurchaseItems.Item> requested) {
         SortedMap<Long, Integer> quantities = PurchaseItems.validated(requested);
         AddressSnapshot address = dependencies.call(OrderDependencyGuard.ADDRESS, () -> lookupAddress(userId, addressId));

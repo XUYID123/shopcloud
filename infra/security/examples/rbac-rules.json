@@ -129,6 +129,27 @@
       "routeIds": ["shop-inventory-api"],
       "permissions": ["inventory:write"],
       "match": "ALL"
+    },
+    {
+      "id": "seckill-campaign-create",
+      "endpoint": {"methods": ["POST"], "paths": ["/api/v1/admin/seckill/campaigns"]},
+      "routeIds": ["shop-order-api"],
+      "permissions": ["inventory:write"],
+      "match": "ALL"
+    },
+    {
+      "id": "seckill-order-create",
+      "endpoint": {"methods": ["POST"], "paths": ["/api/v1/seckill/orders"]},
+      "routeIds": ["shop-order-api"],
+      "permissions": ["order:create"],
+      "match": "ALL"
+    },
+    {
+      "id": "seckill-order-read",
+      "endpoint": {"methods": ["GET"], "paths": ["/api/v1/seckill/orders/{requestId}"]},
+      "routeIds": ["shop-order-api"],
+      "permissions": ["order:read:own"],
+      "match": "ALL"
     }
   ]
 }

@@ -40,6 +40,9 @@ public final class TradeEvents {
     public static final String PAYMENT_RESULT_TOPIC = "shop-payment-results-v1";
     public static final String PAYMENT_GROUP = "shop-pay-m4-v1";
     public static final String ORDER_PAYMENT_GROUP = "shop-order-pay-m4-v1";
+    public static final String SECKILL_ORDER_TOPIC = "shop-seckill-orders-v1";
+    public static final String SECKILL_ORDER_GROUP = "shop-order-seckill-v1";
+    public static final String SECKILL_ORDER = "SeckillOrderRequested";
 
     private final ObjectMapper json;
 
@@ -115,4 +118,7 @@ public final class TradeEvents {
     public record PaymentRefund(String orderNo, String paymentNo, String refundNo, long amountFen, String reason) { }
     public record PaymentRefunded(String orderNo, String paymentNo, String refundNo, long amountFen, String refundedAt) { }
     public record PaymentRefundFailed(String orderNo, String paymentNo, String refundNo, String failureCode) { }
+    public record SeckillOrderRequested(String requestId, String campaignId, String orderNo, String userId,
+                                        long addressId, String skuId, int quantity, long seckillPriceFen,
+                                        String requestHash) { }
 }

@@ -16,7 +16,7 @@ class OrderPaymentStore {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final String ORDER = """
             SELECT order_no,user_id,payable_amount_fen,currency,order_status,inventory_status,
-                   payment_status,payment_no,refund_no,expires_at FROM order_main
+                   payment_status,payment_no,refund_no,expires_at,seckill_campaign_id FROM order_main
             """;
     private final JdbcClient jdbc;
 
@@ -43,7 +43,8 @@ class OrderPaymentStore {
     private Row row(ResultSet rs, int index) throws SQLException {
         return new Row(rs.getString("order_no"), rs.getLong("user_id"), rs.getLong("payable_amount_fen"),
                 rs.getString("currency"), rs.getString("order_status"), rs.getString("inventory_status"),
-                rs.getString("payment_status"), rs.getString("payment_no"), rs.getString("refund_no"), time(rs, "expires_at"));
+                rs.getString("payment_status"), rs.getString("payment_no"), rs.getString("refund_no"),
+                time(rs, "expires_at"), rs.getString("seckill_campaign_id"));
     }
 
     void requestCancel(String id, String number, long user, String key, String reason) {
@@ -121,6 +122,6 @@ class OrderPaymentStore {
     }
 
     record Row(String number, long user, long amount, String currency, String status, String inventory,
-               String paymentStatus, String paymentNo, String refundNo, OffsetDateTime expiry) { }
+               String paymentStatus, String paymentNo, String refundNo, OffsetDateTime expiry, String seckillCampaignId) { }
     record CancellationRow(String key, OrderPaymentLifecycle.Cancellation view) { }
 }

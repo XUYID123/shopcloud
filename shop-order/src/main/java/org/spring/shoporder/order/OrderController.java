@@ -35,7 +35,8 @@ public class OrderController {
     @PostMapping(consumes = "application/json")
     public ResponseEntity<Result<OrderView>> create(HttpServletRequest request, @RequestBody CreateInput input) {
         OrderView order = orders.create(owner(request), idempotencyKey(request), input.quoteId());
-        HttpStatus status = "PREPARING".equals(order.orderStatus()) ? HttpStatus.ACCEPTED : HttpStatus.OK;
+        HttpStatus status = ("PREPARING".equals(order.orderStatus()) || "CLOSING".equals(order.orderStatus()))
+                ? HttpStatus.ACCEPTED : HttpStatus.OK;
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
                 .location(URI.create("/api/v1/orders/" + order.orderNo())).body(Result.success(order));
     }

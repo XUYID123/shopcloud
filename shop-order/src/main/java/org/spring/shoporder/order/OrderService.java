@@ -1,5 +1,7 @@
 package org.spring.shoporder.order;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.spring.shopcommon.checkout.PurchaseItems;
 import org.spring.shopcommon.exception.BusinessException;
@@ -20,6 +22,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
@@ -30,22 +34,33 @@ import java.util.function.Supplier;
 @Service
 @ConditionalOnProperty(name = "shop.order.m3.enabled", havingValue = "true")
 public class OrderService {
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
     private static final Set<String> STATUSES = Set.of(
             "PREPARING", "UNPAID", "CLOSING", "PAID", "SHIPPED", "COMPLETED", "CLOSED", "FAILED");
+    private static final Set<String> REJECTION_CODES = Set.of("STOCK_NOT_ENOUGH", "BATCH_UNAVAILABLE");
     private final OrderStore store;
     private final CheckoutQuoteService checkout;
     private final JdbcMessageOutbox outbox;
     private final TradeEvents events;
     private final ObjectProvider<ClusterOrderAdmission> admission;
+    private final ObjectProvider<OrderInventoryReserveClient> reserveClient;
+    private final ObjectProvider<OrderPaymentLifecycle> paymentLifecycle;
+    private final ObjectProvider<SeckillOrderCompensator> seckillCompensator;
     private final TransactionTemplate writes;
 
     OrderService(OrderStore store, CheckoutQuoteService checkout, JdbcMessageOutbox outbox, TradeEvents events,
-                 PlatformTransactionManager transactions, ObjectProvider<ClusterOrderAdmission> admission) {
+                 PlatformTransactionManager transactions, ObjectProvider<ClusterOrderAdmission> admission,
+                 ObjectProvider<OrderInventoryReserveClient> reserveClient,
+                 ObjectProvider<OrderPaymentLifecycle> paymentLifecycle,
+                 ObjectProvider<SeckillOrderCompensator> seckillCompensator) {
         this.store = store;
         this.checkout = checkout;
         this.outbox = outbox;
         this.events = events;
         this.admission = admission;
+        this.reserveClient = reserveClient;
+        this.paymentLifecycle = paymentLifecycle;
+        this.seckillCompensator = seckillCompensator;
         writes = new TransactionTemplate(transactions);
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -74,22 +89,139 @@ public class OrderService {
             throw failure;
         }
 
-        return database(() -> writes.execute(status -> {
+        OrderInventoryReserveClient syncClient = reserveClient.getIfAvailable();
+        var created = database(() -> writes.execute(status -> {
             store.lockQuota(userId);
             var concurrent = replay(userId, key, hash);
-            if (concurrent != null) return concurrent;
+            if (concurrent != null) return new CreatedOrder(concurrent, false, null);
             var quote = store.quote(userId, quoteId, true);
             validateQuote(quote);
             if (!quote.hash().equals(checkedVersion)) throw new BusinessException(ErrorCode.PRICE_CHANGED);
             if (!store.takeQuota(userId)) throw new BusinessException(ErrorCode.ORDER_LIMIT_EXCEEDED);
             String number = UUID.randomUUID().toString();
             store.create(number, userId, key, hash, quote);
-            var command = new TradeEvents.Reserve(number, TradeEvents.WAREHOUSE, items,
-                    TradeEvents.requestHash(TradeEvents.WAREHOUSE, items));
-            outbox.enqueue(TradeEvents.RESERVE, events.encode(TradeEvents.RESERVE, number, MDC.get(TraceContext.MDC_KEY), command));
-            return store.detail(userId, number).view();
+            if (syncClient == null) {
+                var command = new TradeEvents.Reserve(number, TradeEvents.WAREHOUSE, items,
+                        TradeEvents.requestHash(TradeEvents.WAREHOUSE, items));
+                outbox.enqueue(TradeEvents.RESERVE, events.encode(TradeEvents.RESERVE, number, MDC.get(TraceContext.MDC_KEY), command));
+            }
+            return new CreatedOrder(store.detail(userId, number).view(), true, store.items(quote.itemSnapshot()));
         }));
+        if (syncClient == null || !created.newlyCreated()) {
+            return created.view();
+        }
+        return reserveSynchronously(syncClient, userId, created.view().orderNo(), created.items(), items,
+                MDC.get(TraceContext.MDC_KEY), false);
     }
+
+    public boolean syncReserveEnabled() {
+        return reserveClient.getIfAvailable() != null;
+    }
+
+    public OrderView reserveSeckillSynchronously(long userId, String orderNo, List<OrderStore.QuotedItem> quotedItems,
+                                                 List<TradeEvents.Item> items, String trace) {
+        OrderInventoryReserveClient syncClient = reserveClient.getIfAvailable();
+        if (syncClient == null) {
+            throw new IllegalStateException("Sync inventory reserve client is not enabled");
+        }
+        return reserveSynchronously(syncClient, userId, orderNo, quotedItems, items, trace, true);
+    }
+
+    OrderView reserveSynchronously(OrderInventoryReserveClient client, long userId, String orderNo,
+                                   List<OrderStore.QuotedItem> quotedItems, List<TradeEvents.Item> items,
+                                   String trace, boolean seckillOrder) {
+        String requestHash = TradeEvents.requestHash(TradeEvents.WAREHOUSE, items);
+        var requestItems = items.stream()
+                .map(i -> new OrderInventoryReserveClient.ReserveItem(i.skuId(), i.quantity()))
+                .toList();
+        var request = new OrderInventoryReserveClient.ReserveRequest(orderNo, TradeEvents.WAREHOUSE, requestItems, requestHash);
+        try {
+            var response = client.reserve(request);
+            if (response == null || !"OK".equals(response.getCode()) || response.getData() == null) {
+                throw new IllegalStateException("Unexpected sync reserve response");
+            }
+            var result = response.getData();
+            if (!orderNo.equals(result.orderNo())) throw new IllegalStateException("Mismatched orderNo");
+            switch (result.reservationState()) {
+                case "RESERVED" -> {
+                    var batches = result.allocations() == null ? List.<TradeEvents.Batch>of()
+                            : result.allocations().stream()
+                            .map(b -> new TradeEvents.Batch(b.skuId(), b.batchId(), b.batchNo(), b.quantity()))
+                            .toList();
+                    OrderReservationResults.verifyBatches(quotedItems, batches);
+                    database(() -> {
+                        writes.executeWithoutResult(status -> {
+                            if (store.markReserved(orderNo) && !seckillOrder) store.queueCartCleanup(orderNo, trace);
+                        });
+                        return null;
+                    });
+                }
+                case "REJECTED" -> {
+                    String failureCode = result.failureCode();
+                    if (failureCode == null || !REJECTION_CODES.contains(failureCode)) {
+                        throw new IllegalStateException("Invalid rejection code");
+                    }
+                    database(() -> {
+                        writes.executeWithoutResult(status -> {
+                            if (store.markFailed(orderNo, "REJECTED", failureCode)) {
+                                store.returnQuota(userId);
+                                if (seckillOrder) notifySeckillFailure(orderNo, failureCode);
+                            }
+                        });
+                        return null;
+                    });
+                }
+                case "RELEASED" -> database(() -> {
+                    writes.executeWithoutResult(status -> {
+                        if (store.markReleasedBeforePayment(orderNo)) {
+                            store.returnQuota(userId);
+                            if (seckillOrder) notifySeckillFailure(orderNo, "RESERVATION_RELEASED");
+                        }
+                    });
+                    return null;
+                });
+                default -> throw new IllegalStateException("Unexpected reservation state: " + result.reservationState());
+            }
+        } catch (RuntimeException failure) {
+            log.warn("event=ORDER_SYNC_RESERVE_FALLBACK orderNo={} errorType={}", orderNo, failure.getClass().getSimpleName());
+            fallbackRelease(orderNo, trace);
+        }
+        return database(() -> store.detail(userId, orderNo).view());
+    }
+
+    private void notifySeckillFailure(String orderNo, String failureCode) {
+        var compensator = seckillCompensator.getIfAvailable();
+        if (compensator == null) return;
+        compensator.markOrderTerminalInTx(orderNo, "FAILED", failureCode);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    compensator.compensateAfterCommit(orderNo);
+                }
+            });
+        }
+    }
+
+    private void fallbackRelease(String orderNo, String trace) {
+        var lifecycle = paymentLifecycle.getIfAvailable();
+        if (lifecycle != null) {
+            lifecycle.timeoutPreparing(orderNo, "RESERVE_TIMEOUT");
+            return;
+        }
+        database(() -> {
+            writes.executeWithoutResult(status -> {
+                var current = store.forResult(orderNo);
+                if (current != null && "PREPARING".equals(current.status())) {
+                    outbox.enqueue(TradeEvents.RELEASE, events.encode(TradeEvents.RELEASE, orderNo, trace,
+                            new TradeEvents.Release(orderNo, "RESERVE_TIMEOUT")));
+                }
+            });
+            return null;
+        });
+    }
+
+    private record CreatedOrder(OrderView view, boolean newlyCreated, List<OrderStore.QuotedItem> items) { }
 
     public OrderView detail(long userId, String orderNo) {
         if (!TradeEvents.validOrderNo(orderNo)) throw new BusinessException(ErrorCode.VALIDATION_ERROR);

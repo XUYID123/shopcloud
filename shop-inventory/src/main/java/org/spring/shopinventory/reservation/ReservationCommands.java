@@ -3,18 +3,28 @@ package org.spring.shopinventory.reservation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spring.shopcommon.checkout.PurchaseItems;
+import org.spring.shopcommon.exception.BusinessException;
+import org.spring.shopcommon.exception.ErrorCode;
 import org.spring.shopcommon.trace.TraceContext;
 import org.spring.shopmessaging.JdbcMessageInbox;
 import org.spring.shopmessaging.JdbcMessageOutbox;
 import org.spring.shopmessaging.MessageEvent;
 import org.spring.shopmessaging.trade.TradeEvents;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.SortedMap;
 
 @Service
@@ -25,12 +35,72 @@ public class ReservationCommands {
     private final TradeEvents events;
     private final JdbcMessageInbox inbox;
     private final JdbcMessageOutbox outbox;
+    private final TransactionTemplate transactions;
 
-    ReservationCommands(ReservationStore store, TradeEvents events, JdbcMessageOutbox outbox, DataSource source) {
+    ReservationCommands(ReservationStore store, TradeEvents events, JdbcMessageOutbox outbox, DataSource source,
+                        PlatformTransactionManager manager) {
         this.store = store;
         this.events = events;
         this.outbox = outbox;
         inbox = new JdbcMessageInbox(source);
+        transactions = new TransactionTemplate(manager);
+        transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    public ReservationViews.ReserveResult reserveSync(ReservationViews.ReserveRequest request) {
+        if (request == null || !TradeEvents.validOrderNo(request.orderNo())
+                || !TradeEvents.WAREHOUSE.equals(request.warehouseId())
+                || request.items() == null || request.items().isEmpty() || request.items().size() > 20
+                || request.items().stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        }
+        var quantities = PurchaseItems.validated(request.items().stream()
+                .map(item -> new PurchaseItems.Item(item.skuId(), item.quantity())).toList());
+        var tradeItems = request.items().stream()
+                .map(item -> new TradeEvents.Item(item.skuId(), item.quantity())).toList();
+        String hash = TradeEvents.requestHash(request.warehouseId(), tradeItems);
+        if (!hash.equals(request.requestHash())) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR);
+        }
+
+        try {
+            return transactions.execute(status -> {
+                String number = request.orderNo();
+                var existing = store.lock(number);
+                if (existing.hash() != null && !hash.equals(existing.hash())) {
+                    throw new BusinessException(ErrorCode.IDEMPOTENCY_CONFLICT);
+                }
+                if (!"PENDING".equals(existing.state())) {
+                    List<ReservationViews.ReservedBatch> allocations = ("RESERVED".equals(existing.state())
+                            || "CONFIRMED".equals(existing.state()))
+                            ? store.allocations(number).stream()
+                                    .map(b -> new ReservationViews.ReservedBatch(b.skuId(), b.batchId(), b.batchNo(), b.quantity()))
+                                    .toList()
+                            : List.of();
+                    return new ReservationViews.ReserveResult(number, existing.state(), allocations, existing.failureCode());
+                }
+
+                var plan = new ArrayList<PlannedBatch>();
+                var failures = new ArrayList<String>();
+                String failure = plan(quantities, LocalDate.now(BUSINESS_ZONE), plan, failures);
+                if (failure != null) {
+                    store.update(number, "REJECTED", hash, failure);
+                    return new ReservationViews.ReserveResult(number, "REJECTED", List.of(), failure);
+                }
+                quantities.forEach(store::reserveSku);
+                for (var batch : plan) {
+                    store.reserveBatch(number, batch.sku(), batch.batch(), batch.quantity());
+                }
+                store.update(number, "RESERVED", hash, null);
+                var allocations = plan.stream().map(batch -> new ReservationViews.ReservedBatch(
+                        Long.toString(batch.sku()), Long.toString(batch.batch().id()),
+                        batch.batch().number(), batch.quantity())).toList();
+                return new ReservationViews.ReserveResult(number, "RESERVED", allocations, null);
+            });
+        } catch (TransientDataAccessException | DataAccessResourceFailureException | RecoverableDataAccessException
+                 | CannotCreateTransactionException unavailable) {
+            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE, unavailable);
+        }
     }
 
     public void receive(String tag, MessageEvent message) {

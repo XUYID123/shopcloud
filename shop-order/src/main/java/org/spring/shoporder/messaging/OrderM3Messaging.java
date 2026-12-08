@@ -10,6 +10,7 @@ import org.spring.shopmessaging.RocketMqTransport;
 import org.spring.shopmessaging.trade.TradeEvents;
 import org.spring.shoporder.order.OrderCartCleanup;
 import org.spring.shoporder.order.OrderReservationResults;
+import org.spring.shoporder.seckill.SeckillMessaging;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,11 +40,15 @@ class OrderM3Messaging {
                                 @Qualifier("orderRocketMqTransport") RocketMqTransport orderRocketMqTransport,
                                 @Qualifier("orderRocketMqProducer") ObjectProvider<Producer> producer,
                                 ObjectProvider<OrderPaymentMessaging.PaymentPipe> payments,
+                                ObjectProvider<SeckillMessaging.SeckillPipe> seckillPipe,
                                 @Value("${shop.trade.outbox.workers:1}") int workers,
                                 @Value("${shop.trade.outbox.poll-ms:500}") int pollMs) {
         return new OutboxWorkers(outbox, (tag, event) -> {
             if (TradeEvents.PAYMENT_CLOSE.equals(tag) || TradeEvents.PAYMENT_REFUND.equals(tag)) {
                 return payments.getObject().send(tag, event);
+            }
+            if (TradeEvents.SECKILL_ORDER.equals(tag)) {
+                return seckillPipe.getObject().send(tag, event);
             }
             return orderRocketMqTransport.send(producer.getObject(), tag, event);
         }, workers, pollMs);

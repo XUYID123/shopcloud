@@ -40,6 +40,8 @@ public enum ErrorCode {
     QUOTE_USED(409, "报价已用于创建订单"),
     PRICE_CHANGED(409, "报价内容已变化，请重新结算"),
     ORDER_LIMIT_EXCEEDED(422, "最多同时处理5笔未完成订单"),
+    STOCK_NOT_ENOUGH(422, "所选规格库存不足"),
+    SECKILL_LIMIT_EXCEEDED(409, "超出活动限购数量"),
     INVALID_BATCH_DATES(422, "批次生产日期、到期日或保质期不符合入库规则"),
     PRODUCT_UNAVAILABLE(422, "所选商品规格不可售"),
     DELIVERY_UNSUPPORTED(422, "收货地址超出配送范围"),

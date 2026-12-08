@@ -12,6 +12,7 @@ import org.spring.shopmessaging.JdbcMessageInbox;
 import org.spring.shopmessaging.JdbcMessageOutbox;
 import org.spring.shopmessaging.MessageEvent;
 import org.spring.shopmessaging.trade.TradeEvents;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.RecoverableDataAccessException;
@@ -20,6 +21,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -38,14 +41,17 @@ public class OrderPaymentLifecycle {
     private final TradeEvents events;
     private final JdbcMessageOutbox outbox;
     private final JdbcMessageInbox inbox;
+    private final ObjectProvider<SeckillOrderCompensator> seckillCompensator;
     private final TransactionTemplate writes;
 
     OrderPaymentLifecycle(OrderPaymentStore payments, OrderStore orders, TradeEvents events, JdbcMessageOutbox outbox,
-                          DataSource source, PlatformTransactionManager manager) {
+                          DataSource source, PlatformTransactionManager manager,
+                          ObjectProvider<SeckillOrderCompensator> seckillCompensator) {
         this.payments = payments;
         this.orders = orders;
         this.events = events;
         this.outbox = outbox;
+        this.seckillCompensator = seckillCompensator;
         inbox = new JdbcMessageInbox(source);
         writes = new TransactionTemplate(manager);
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -102,6 +108,15 @@ public class OrderPaymentLifecycle {
             }));
             if (!found) return;
         }
+    }
+
+    public void timeoutPreparing(String orderNo, String reason) {
+        writes.executeWithoutResult(status -> {
+            var order = payments.lock(orderNo);
+            if (order != null && "PREPARING".equals(order.status())) {
+                startClose(order, reason);
+            }
+        });
     }
 
     private void startClose(OrderPaymentStore.Row row, String reason) {
@@ -178,6 +193,20 @@ public class OrderPaymentLifecycle {
         payments.completeClose(row.number(), paymentNo);
         orders.returnQuota(row.user());
         send(TradeEvents.RELEASE, row.number(), new TradeEvents.Release(row.number(), "PAYMENT_CLOSED"));
+        if (row.seckillCampaignId() != null) {
+            var compensator = seckillCompensator.getIfAvailable();
+            if (compensator != null) {
+                compensator.markOrderTerminalInTx(row.number(), "CLOSED", null);
+                if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            compensator.compensateAfterCommit(row.number());
+                        }
+                    });
+                }
+            }
+        }
     }
 
     private void startRefund(OrderPaymentStore.Row row, String paymentNo, Instant paid, String reason, boolean inventoryFailure) {

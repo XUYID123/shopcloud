@@ -16,7 +16,7 @@ import java.time.ZoneId;
 import java.util.List;
 
 @Repository
-class OrderStore {
+public class OrderStore {
     static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final TypeReference<List<QuotedItem>> ITEMS = new TypeReference<>() { };
     private static final TypeReference<List<OrderView.BatchAllocation>> ALLOCATIONS = new TypeReference<>() { };
@@ -49,18 +49,18 @@ class OrderStore {
                         rs.getBoolean("expired"))).optional().orElse(null);
     }
 
-    void lockQuota(long userId) {
+    public void lockQuota(long userId) {
         jdbc.sql("""
                 INSERT INTO user_order_quota (user_id) VALUES (?) ON DUPLICATE KEY UPDATE user_id=user_order_quota.user_id
                 """).param(userId).update();
     }
 
-    boolean takeQuota(long userId) {
+    public boolean takeQuota(long userId) {
         return jdbc.sql("UPDATE user_order_quota SET active_count=active_count+1 WHERE user_id=? AND active_count<5")
                 .param(userId).update() == 1;
     }
 
-    void returnQuota(long userId) {
+    public void returnQuota(long userId) {
         if (jdbc.sql("UPDATE user_order_quota SET active_count=active_count-1 WHERE user_id=? AND active_count>0")
                 .param(userId).update() != 1) {
             throw new IllegalStateException("Missing active order quota");
@@ -79,6 +79,18 @@ class OrderStore {
                 .params(orderNo, quote.id()).update() != 1) {
             throw new IllegalStateException("Cannot mark quote consumed");
         }
+    }
+
+    public void createSeckill(String orderNo, long userId, String key, String hash, String campaignId,
+                              String addressSnapshot, String itemSnapshot,
+                              long goodsFen, long freightFen, long payableFen, long weightGram) {
+        jdbc.sql("""
+                INSERT INTO order_main (order_no,user_id,quote_id,seckill_campaign_id,idempotency_key,request_hash,order_status,
+                inventory_status,payment_status,currency,goods_amount_fen,freight_amount_fen,payable_amount_fen,
+                total_weight_gram,address_snapshot,item_snapshot)
+                VALUES (?,?,NULL,?,?,?,'PREPARING','PENDING','NONE','CNY',?,?,?,?,?,?)
+                """).params(orderNo, userId, campaignId, key, hash, goodsFen, freightFen, payableFen, weightGram,
+                addressSnapshot, itemSnapshot).update();
     }
 
     Stored replay(long userId, String key) {
@@ -111,12 +123,13 @@ class OrderStore {
     }
 
     EventOrder forResult(String orderNo) {
-        return jdbc.sql("SELECT user_id,order_status,item_snapshot FROM order_main WHERE order_no=?").param(orderNo)
+        return jdbc.sql("SELECT user_id,order_status,item_snapshot,seckill_campaign_id FROM order_main WHERE order_no=?")
+                .param(orderNo)
                 .query((rs, row) -> new EventOrder(rs.getLong("user_id"), rs.getString("order_status"),
-                        rs.getString("item_snapshot"))).optional().orElse(null);
+                        rs.getString("item_snapshot"), rs.getString("seckill_campaign_id"))).optional().orElse(null);
     }
 
-    boolean markReserved(String orderNo) {
+    public boolean markReserved(String orderNo) {
         return jdbc.sql("""
                 UPDATE order_main SET order_status='UNPAID', inventory_status='RESERVED',
                     expires_at=TIMESTAMPADD(MINUTE,15,CURRENT_TIMESTAMP(3)), version=version+1
@@ -124,14 +137,14 @@ class OrderStore {
                 """).param(orderNo).update() == 1;
     }
 
-    boolean markFailed(String orderNo, String inventoryStatus, String code) {
+    public boolean markFailed(String orderNo, String inventoryStatus, String code) {
         return jdbc.sql("""
                 UPDATE order_main SET order_status='FAILED', inventory_status=?, failure_code=?, version=version+1
                 WHERE order_no=? AND order_status='PREPARING'
                 """).params(inventoryStatus, code, orderNo).update() == 1;
     }
 
-    boolean markReleasedBeforePayment(String orderNo) {
+    public boolean markReleasedBeforePayment(String orderNo) {
         return jdbc.sql("""
                 UPDATE order_main SET order_status='FAILED', inventory_status='RELEASED',
                     failure_code='RESERVATION_RELEASED', expires_at=NULL, version=version+1
@@ -200,8 +213,8 @@ class OrderStore {
 
     record Quote(String id, long addressId, String addressSnapshot, String itemSnapshot, String currency, long goods,
                  long freight, long payable, long weight, String hash, String consumedOrderNo, boolean expired) { }
-    record QuotedItem(ProductQuote.Line product, int quantity) { }
+    public record QuotedItem(ProductQuote.Line product, int quantity) { }
     record Stored(long id, String hash, OrderView view) { }
-    record EventOrder(long userId, String status, String itemSnapshot) { }
+    record EventOrder(long userId, String status, String itemSnapshot, String seckillCampaignId) { }
     record CartCleanupTask(String orderNo, String traceId) { }
 }
