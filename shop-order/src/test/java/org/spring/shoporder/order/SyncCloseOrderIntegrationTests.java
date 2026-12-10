@@ -63,6 +63,7 @@ class SyncCloseOrderIntegrationTests {
     @LocalServerPort private int port;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
+    @Autowired private OrderPaymentLifecycle paymentLifecycle;
 
     private final HttpClient http = HttpClient.newHttpClient();
     private final long userId = ThreadLocalRandom.current().nextLong(10_000_000L, 90_000_000L);
@@ -225,6 +226,28 @@ class SyncCloseOrderIntegrationTests {
         assertThat(outboxCount(orderNo, TradeEvents.RELEASE)).isEqualTo(1);
     }
 
+    @Test
+    void resendCloseRepublishesPaymentCloseForStuckOrders() throws Exception {
+        closeBehavior.set("FAIL_503");
+        String orderNo = unpaidOrder("7105");
+        assertThat(cancel(orderNo, UUID.randomUUID().toString()).statusCode()).isEqualTo(202);
+        assertThat(outboxCount(orderNo, TradeEvents.PAYMENT_CLOSE)).isEqualTo(1);
+        assertThat(closeAttempts(orderNo)).isZero();
+
+        // 模拟关闭请求发出后已超过 60 秒仍没有回执
+        jdbc.update("UPDATE order_main SET close_requested_at=TIMESTAMPADD(SECOND,-120,CURRENT_TIMESTAMP(3)) WHERE order_no=?", orderNo);
+
+        paymentLifecycle.resendClose();
+
+        assertThat(outboxCount(orderNo, TradeEvents.PAYMENT_CLOSE)).isEqualTo(2);
+        assertThat(closeAttempts(orderNo)).isEqualTo(1);
+
+        // 刚重发过，时间戳已刷新，下一轮扫描不会重复投递
+        paymentLifecycle.resendClose();
+        assertThat(outboxCount(orderNo, TradeEvents.PAYMENT_CLOSE)).isEqualTo(2);
+        assertThat(closeAttempts(orderNo)).isEqualTo(1);
+    }
+
     private String unpaidOrder(String skuId) throws Exception {
         String quoteId = createQuote(skuId, 1);
         String path = "/api/v1/orders";
@@ -300,6 +323,11 @@ class SyncCloseOrderIntegrationTests {
 
     private int activeQuota() {
         Integer v = jdbc.queryForObject("SELECT active_count FROM user_order_quota WHERE user_id=?", Integer.class, userId);
+        return v == null ? 0 : v;
+    }
+
+    private int closeAttempts(String orderNo) {
+        Integer v = jdbc.queryForObject("SELECT close_attempts FROM order_main WHERE order_no=?", Integer.class, orderNo);
         return v == null ? 0 : v;
     }
 

@@ -16,7 +16,8 @@ class OrderPaymentStore {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final String ORDER = """
             SELECT order_no,user_id,payable_amount_fen,currency,order_status,inventory_status,
-                   payment_status,payment_no,refund_no,expires_at,seckill_campaign_id FROM order_main
+                   payment_status,payment_no,refund_no,expires_at,seckill_campaign_id,close_reason,close_attempts
+            FROM order_main
             """;
     private final JdbcClient jdbc;
 
@@ -40,11 +41,27 @@ class OrderPaymentStore {
                 .query(this::row).optional().orElse(null);
     }
 
+    /** 关闭请求发出后长时间没有回执的订单，用于重发 PAYMENT_CLOSE。 */
+    Row dueClose() {
+        return jdbc.sql(ORDER + """
+                 WHERE order_status='CLOSING' AND close_requested_at<=TIMESTAMPADD(SECOND,-60,CURRENT_TIMESTAMP(3))
+                 ORDER BY close_requested_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                """).query(this::row).optional().orElse(null);
+    }
+
+    boolean markCloseResent(String number) {
+        return jdbc.sql("""
+                UPDATE order_main SET close_requested_at=CURRENT_TIMESTAMP(3),close_attempts=close_attempts+1,
+                    version=version+1 WHERE order_no=? AND order_status='CLOSING'
+                """).param(number).update() == 1;
+    }
+
     private Row row(ResultSet rs, int index) throws SQLException {
         return new Row(rs.getString("order_no"), rs.getLong("user_id"), rs.getLong("payable_amount_fen"),
                 rs.getString("currency"), rs.getString("order_status"), rs.getString("inventory_status"),
                 rs.getString("payment_status"), rs.getString("payment_no"), rs.getString("refund_no"),
-                time(rs, "expires_at"), rs.getString("seckill_campaign_id"));
+                time(rs, "expires_at"), rs.getString("seckill_campaign_id"), rs.getString("close_reason"),
+                rs.getInt("close_attempts"));
     }
 
     void requestCancel(String id, String number, long user, String key, String reason) {
@@ -67,7 +84,8 @@ class OrderPaymentStore {
 
     void startClose(String number, String reason) {
         jdbc.sql("""
-                UPDATE order_main SET order_status='CLOSING',close_reason=?,version=version+1 WHERE order_no=?
+                UPDATE order_main SET order_status='CLOSING',close_reason=?,close_requested_at=CURRENT_TIMESTAMP(3),
+                    close_attempts=0,version=version+1 WHERE order_no=?
                 """).params(reason, number).update();
     }
 
@@ -122,6 +140,7 @@ class OrderPaymentStore {
     }
 
     record Row(String number, long user, long amount, String currency, String status, String inventory,
-               String paymentStatus, String paymentNo, String refundNo, OffsetDateTime expiry, String seckillCampaignId) { }
+               String paymentStatus, String paymentNo, String refundNo, OffsetDateTime expiry, String seckillCampaignId,
+               String closeReason, int closeAttempts) { }
     record CancellationRow(String key, OrderPaymentLifecycle.Cancellation view) { }
 }

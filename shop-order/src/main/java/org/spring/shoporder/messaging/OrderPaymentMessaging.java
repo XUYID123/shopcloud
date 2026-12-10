@@ -59,5 +59,8 @@ class OrderPaymentMessaging {
 
         @Scheduled(fixedDelay = 1000)
         void expire() { lifecycle.expire(); }
+
+        @Scheduled(fixedDelay = 30000)
+        void resendClose() { lifecycle.resendClose(); }
     }
 }

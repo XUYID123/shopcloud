@@ -24,6 +24,7 @@
 - 返回 `PAID`、超时、5xx 或响应不可解析时不做任何额外动作，保持 `CLOSING` 并返回 202；事务内已入队的 `PAYMENT_CLOSE` 继续走原异步路径。`PAID` 场景由随后的 `PAYMENT_SUCCEEDED` 把订单推成 `PAID`，`completePaid` 同步把申请置 `REJECTED(ALREADY_PAID)`。
 - 幂等不变：取消申请仍以 `uk_cancel_order(order_no)` 唯一，重复请求返回同一 `cancellationNo`；`completeClose` 只在 `CLOSING` 生效，同步与异步谁先到都只结算一次。
 - 配置：订单侧 `SHOP_ORDER_SYNC_CLOSE_ENABLED`、`SHOP_ORDER_SYNC_CLOSE_PAY_URL`、`SHOP_ORDER_SYNC_CLOSE_KEY_LOCATION`；支付侧 `SHOP_ORDER_SYNC_CLOSE_PUBLIC_KEY_LOCATION`（默认复用 `SHOP_ORDER_PAY_SIGNING_PUBLIC_KEY_LOCATION`）。两侧默认关闭，开启顺序为先支付后订单，回滚相反。
+- 卡单兜底：V8 迁移给 `order_main` 增加 `close_requested_at`、`close_attempts` 与 `(order_status, close_requested_at)` 索引。`startClose` 写入时间戳并清零计数；每 30 秒扫描 `CLOSING` 且 `close_requested_at` 超过 60 秒的订单，重发 `PAYMENT_CLOSE` 后刷新时间戳、计数加一，每轮最多 4 单。重发只改这两个字段、不动订单状态，支付侧按订单号幂等，因此重复投递既不会多关一次也不会多次释放库存；计数同时用于 `ORDER_CLOSE_RESEND` 告警日志，便于发现长期无法关闭的订单。
 
 ## 启用
 
@@ -41,6 +42,6 @@
 - 同步预占用例覆盖缺 JWT 与错误 scope 均返回 401、跨批次 FEFO 分配（先到期批次取满再取下一批）、同 hash 重放不重复扣减、换 hash 返回 409、8 线程并发不超卖（5 件库存恰好 2 成功 6 拒绝），以及同步预占后可被既有 `RELEASE` 正常释放。
 - 订单侧用例覆盖同步预占成功推进 `UNPAID`、库存不足转 `FAILED` 并归还配额、预占超时进入 `CLOSING`，以及未启用开关时回落到异步 `RESERVE` 的既有行为。
 - 秒杀用例覆盖活动创建与 Redis 预热、Lua 限购与售罄拒绝、异步建单后 FEFO 分配、失败与关单的幂等回补（重复回补不虚增库存）。
-- 取消同步关单用例 4 项通过（`SyncCloseOrderIntegrationTests`，下游用 HTTP 桩）：关单成功在同一次请求内返回 200，订单 `CLOSED`、申请 `SUCCEEDED`、配额归零、`RELEASE` 入队；支付服务 503 时返回 202，订单停在 `CLOSING` 且 `PAYMENT_CLOSE` 已在 outbox；渠道已收款时返回 202 且不改订单；同幂等键重复取消返回同一 `cancellationNo` 且只结算一次。订单侧回归 15 项、秒杀 3 项、支付单测 2 项同时通过。
+- 取消同步关单用例 5 项通过（`SyncCloseOrderIntegrationTests`，下游用 HTTP 桩）：关单成功在同一次请求内返回 200，订单 `CLOSED`、申请 `SUCCEEDED`、配额归零、`RELEASE` 入队；支付服务 503 时返回 202，订单停在 `CLOSING` 且 `PAYMENT_CLOSE` 已在 outbox；渠道已收款时返回 202 且不改订单；同幂等键重复取消返回同一 `cancellationNo` 且只结算一次；`CLOSING` 超过 60 秒后重发一次 `PAYMENT_CLOSE`、`close_attempts=1`，紧接着再扫不重复投递。订单侧回归 19 项、支付单测 2 项同时通过。
 - 网关 `GatewayRoutingTests` 3 项通过，`/api/v1/seckill/**`、`/api/v1/admin/seckill/**` 正确路由到 shop-order；`shop-common` 与 `shop-messaging` 既有测试保持通过。
 - 未验证：真实 RocketMQ Broker 下的秒杀建单联调、真实网关端到端抢购、目标硬件下的秒杀压测与 Redis Cluster 多分片行为。以上按 [M6 稳定性](m6-stability.md) 与容量计划在目标环境补做。

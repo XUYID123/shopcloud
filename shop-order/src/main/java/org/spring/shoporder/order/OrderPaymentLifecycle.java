@@ -152,6 +152,26 @@ public class OrderPaymentLifecycle {
         });
     }
 
+    /**
+     * 关闭请求发出后超过 60 秒仍停在 CLOSING 的订单，重发一次 PAYMENT_CLOSE。
+     * 支付侧按订单号幂等，重复投递不会重复关单，也不会让库存多释放一次。
+     */
+    public void resendClose() {
+        for (int i = 0; i < 4; i++) {
+            boolean found = Boolean.TRUE.equals(writes.execute(status -> {
+                var row = payments.dueClose();
+                if (row == null || !payments.markCloseResent(row.number())) return false;
+                String reason = row.closeReason() == null || row.closeReason().isBlank() ? "CLOSE_RETRY" : row.closeReason();
+                send(TradeEvents.PAYMENT_CLOSE, row.number(), new TradeEvents.PaymentClose(
+                        row.number(), Long.toString(row.user()), row.amount(), row.currency(), reason));
+                log.warn("event=ORDER_CLOSE_RESEND orderNo={} attempts={} reason={}",
+                        row.number(), row.closeAttempts() + 1, reason);
+                return true;
+            }));
+            if (!found) return;
+        }
+    }
+
     private void startClose(OrderPaymentStore.Row row, String reason) {
         payments.startClose(row.number(), reason);
         send(TradeEvents.PAYMENT_CLOSE, row.number(), new TradeEvents.PaymentClose(
