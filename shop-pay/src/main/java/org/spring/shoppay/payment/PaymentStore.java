@@ -78,7 +78,18 @@ class PaymentStore {
     }
 
     void markCloseRequested(String orderNo) {
-        jdbc.sql("UPDATE payment_control SET close_requested=TRUE WHERE order_no=?").param(orderNo).update();
+        jdbc.sql("""
+                UPDATE payment_control SET close_requested=TRUE,close_requested_at=CURRENT_TIMESTAMP(3)
+                WHERE order_no=?
+                """).param(orderNo).update();
+    }
+
+    /** 渠道模式为异步时，等待模拟渠道确认的关单请求。 */
+    Control dueCloseConfirm(Instant before) {
+        return jdbc.sql(CONTROL + """
+                 WHERE state='OPEN' AND close_requested=TRUE AND close_requested_at<=?
+                 ORDER BY close_requested_at LIMIT 1 FOR UPDATE SKIP LOCKED
+                """).param(Timestamp.from(before)).query(this::mapControl).optional().orElse(null);
     }
 
     void close(String orderNo) {

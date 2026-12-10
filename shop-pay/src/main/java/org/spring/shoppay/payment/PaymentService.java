@@ -14,6 +14,7 @@ import org.spring.shopmessaging.JdbcMessageInbox;
 import org.spring.shopmessaging.JdbcMessageOutbox;
 import org.spring.shopmessaging.MessageEvent;
 import org.spring.shopmessaging.trade.TradeEvents;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
@@ -48,14 +49,20 @@ public class PaymentService {
     private final JdbcMessageOutbox outbox;
     private final JdbcMessageInbox inbox;
     private final TransactionTemplate transactions;
+    private final String channelMode;
+    private final long confirmDelayMs;
 
     PaymentService(PaymentStore store, PaymentOrderClient orders, MockCallbackCodec mock, TradeEvents events,
-                   JdbcMessageOutbox outbox, DataSource source, PlatformTransactionManager manager) {
+                   JdbcMessageOutbox outbox, DataSource source, PlatformTransactionManager manager,
+                   @Value("${shop.pay.channel.mode:SYNC}") String channelMode,
+                   @Value("${shop.pay.channel.confirm-delay-ms:2000}") long confirmDelayMs) {
         this.store = store;
         this.orders = orders;
         this.mock = mock;
         this.events = events;
         this.outbox = outbox;
+        this.channelMode = channelMode;
+        this.confirmDelayMs = confirmDelayMs;
         inbox = new JdbcMessageInbox(source);
         transactions = new TransactionTemplate(manager);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -234,9 +241,34 @@ public class PaymentService {
                 return new CloseResult(orderNo, "PAID", paymentNo);
             }
         }
+        if (!"SYNC".equalsIgnoreCase(channelMode)) {
+            return new CloseResult(orderNo, "CLOSING", paymentNo);
+        }
         store.close(orderNo);
         send(TradeEvents.PAYMENT_CLOSED, orderNo, new TradeEvents.PaymentClosed(orderNo, paymentNo, "CLOSED"));
         return new CloseResult(orderNo, "CLOSED", paymentNo);
+    }
+
+    /**
+     * 模拟渠道在收到关单请求后延迟确认，与真实渠道“先受理、后回调”的形态一致。
+     * 确认前订单保持 CLOSING，确认后才落 CLOSED 并发 PAYMENT_CLOSED。
+     */
+    void confirmChannelCloses() {
+        if ("SYNC".equalsIgnoreCase(channelMode)) return;
+        Instant before = Instant.now().minusMillis(confirmDelayMs);
+        for (int i = 0; i < 4; i++) {
+            boolean found = Boolean.TRUE.equals(database(() -> transactions.execute(status -> {
+                var control = store.dueCloseConfirm(before);
+                if (control == null) return false;
+                var session = store.byOrder(control.orderNo());
+                store.close(control.orderNo());
+                send(TradeEvents.PAYMENT_CLOSED, control.orderNo(), new TradeEvents.PaymentClosed(
+                        control.orderNo(), session == null ? null : session.paymentNo(), "CLOSED"));
+                log.info("event=CHANNEL_CLOSE_CONFIRMED orderNo={}", control.orderNo());
+                return true;
+            })));
+            if (!found) return;
+        }
     }
 
     private void refund(String orderNo, TradeEvents.PaymentRefund command) {

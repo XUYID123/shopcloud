@@ -26,8 +26,16 @@ class PaymentInfrastructure {
     @Bean
     MockRelay mockCallbackRelay(PaymentService payments) { return new MockRelay(payments); }
 
+    @Bean
+    ChannelRelay channelCloseRelay(PaymentService payments) { return new ChannelRelay(payments); }
+
     record MockRelay(PaymentService payments) {
         @Scheduled(fixedDelay = 500)
         void deliver() { payments.deliverMockCallbacks(); }
+    }
+
+    record ChannelRelay(PaymentService payments) {
+        @Scheduled(fixedDelay = 1000)
+        void confirm() { payments.confirmChannelCloses(); }
     }
 }

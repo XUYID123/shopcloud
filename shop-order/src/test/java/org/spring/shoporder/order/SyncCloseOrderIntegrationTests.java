@@ -227,6 +227,21 @@ class SyncCloseOrderIntegrationTests {
     }
 
     @Test
+    void syncCloseKeepsClosingWhenChannelIsStillProcessing() throws Exception {
+        closeBehavior.set("CLOSING");
+        String orderNo = unpaidOrder("7106");
+
+        var resp = cancel(orderNo, UUID.randomUUID().toString());
+        assertThat(resp.statusCode()).isEqualTo(202);
+
+        JsonNode data = json.readTree(resp.body()).path("data");
+        assertThat(data.path("status").asText()).isEqualTo("PENDING");
+        assertThat(orderStatus(orderNo)).isEqualTo("CLOSING");
+        assertThat(activeQuota()).isEqualTo(1);
+        assertThat(outboxCount(orderNo, TradeEvents.PAYMENT_CLOSE)).isEqualTo(1);
+    }
+
+    @Test
     void resendCloseRepublishesPaymentCloseForStuckOrders() throws Exception {
         closeBehavior.set("FAIL_503");
         String orderNo = unpaidOrder("7105");
