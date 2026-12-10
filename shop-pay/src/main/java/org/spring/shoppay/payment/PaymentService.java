@@ -204,22 +204,39 @@ public class PaymentService {
         long user = PurchaseItems.positiveId(close.userId());
         if (!orderNo.equals(close.orderNo()) || !"CNY".equals(close.currency()) || close.amountFen() < 0
                 || close.amountFen() > 1_000_000_000 || close.reason() == null || close.reason().isBlank()) throw badMessage();
-        var control = store.claim(orderNo, user, close.amountFen(), close.currency());
-        requireOrder(control, user, close.amountFen(), close.currency());
-        if ("CLOSED".equals(control.state())) return;
-        store.markCloseRequested(orderNo);
-        if ("PAID".equals(control.state())) return;
+        doClose(orderNo, user, close.amountFen(), close.currency());
+    }
+
+    /** Synchronous close used while shop-order still holds the caller's request. */
+    public CloseResult closeByOrder(String orderNo, String userId, long amountFen, String currency) {
+        validId(orderNo);
+        if (!"CNY".equals(currency) || amountFen < 0 || amountFen > 1_000_000_000) throw error(ErrorCode.VALIDATION_ERROR);
+        long user = PurchaseItems.positiveId(userId);
+        return database(() -> transactions.execute(status -> doClose(orderNo, user, amountFen, currency)));
+    }
+
+    /**
+     * Shared by the message consumer and the synchronous endpoint so both paths keep the same
+     * idempotency and the same PAYMENT_CLOSED fact, which stays the fallback when the caller times out.
+     */
+    private CloseResult doClose(String orderNo, long user, long amountFen, String currency) {
+        var control = store.claim(orderNo, user, amountFen, currency);
+        requireOrder(control, user, amountFen, currency);
         var session = store.byOrder(orderNo);
+        String paymentNo = session == null ? null : session.paymentNo();
+        if ("CLOSED".equals(control.state())) return new CloseResult(orderNo, "CLOSED", paymentNo);
+        store.markCloseRequested(orderNo);
+        if ("PAID".equals(control.state())) return new CloseResult(orderNo, "PAID", paymentNo);
         if (session != null) {
             var fact = store.mockEvent(session.paymentNo());
             if (fact != null) {
                 settle(control, session, mock.parse(fact.body()), trace());
-                return;
+                return new CloseResult(orderNo, "PAID", paymentNo);
             }
         }
         store.close(orderNo);
-        send(TradeEvents.PAYMENT_CLOSED, orderNo,
-                new TradeEvents.PaymentClosed(orderNo, session == null ? null : session.paymentNo(), "CLOSED"));
+        send(TradeEvents.PAYMENT_CLOSED, orderNo, new TradeEvents.PaymentClosed(orderNo, paymentNo, "CLOSED"));
+        return new CloseResult(orderNo, "CLOSED", paymentNo);
     }
 
     private void refund(String orderNo, TradeEvents.PaymentRefund command) {
@@ -323,4 +340,5 @@ public class PaymentService {
     private static IllegalArgumentException badMessage() { return new IllegalArgumentException("Invalid payment command"); }
 
     public record Created<T>(T data, boolean created) { }
+    public record CloseResult(String orderNo, String state, String paymentNo) { }
 }

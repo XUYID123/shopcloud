@@ -44,7 +44,7 @@ public class OrderPaymentController {
         if (keys.size() != 1 || !keys.get(0).matches("[A-Za-z0-9._:-]{16,128}")) throw invalid();
         var result = orders.cancel(owner(request), number, keys.get(0), input.reason());
         var data = result.data();
-        return ResponseEntity.status(result.created() ? 202 : 200).cacheControl(CacheControl.noStore())
+        return ResponseEntity.status(result.created() && !result.settled() ? 202 : 200).cacheControl(CacheControl.noStore())
                 .location(URI.create(data.orderUri() + "/cancellations/" + data.cancellationNo())).body(Result.success(data));
     }
 

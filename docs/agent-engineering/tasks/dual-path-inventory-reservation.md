@@ -15,6 +15,16 @@
 - 权限、异常、日志与并发 REQUIRED。同步预占使用 `ScopedServiceJwt` 的 `order:inventory:reserve` scope，与只读的 `order:inventory:read` 分离；秒杀管理接口按网关 RBAC 的 `inventory:write`，抢购与查询沿用 `order:create`、`order:read:own`，示例规则见 `infra/security/examples/rbac-rules.json`。新增错误码 `STOCK_NOT_ENOUGH`（422）与 `SECKILL_LIMIT_EXCEEDED`（409）。操作日志使用 `INVENTORY_SYNC_RESERVE`、`SECKILL_CAMPAIGN_CREATE`、`SECKILL_ORDER_SUBMIT` 三个 BizLog action，消费日志记录订单号、事件 ID 与是否首次投递。
 - 缓存与读模型 NOT_REQUIRED。两条链路都不新增业务缓存，查询仍读 MySQL 权威节点；Redis 只承担秒杀配额这一短期可变状态。
 
+## 取消的同步快路径
+
+2026-12-10 补齐。取消原本只有“转 `CLOSING` → 发 `PAYMENT_CLOSE` → 等 `PAYMENT_CLOSED`”的异步链路，用户拿 202 后要轮询才知道结果；与下单的同步预占不对称。现在增加一条同步快路径，异步链路完整保留为兜底。
+
+- 支付侧 `POST /internal/v1/payments/orders/{orderNo}/close`，`ScopedServiceJwt` 校验 `order:payment:close`，与 `order:payment:read` 分离。MQ 消费与同步接口共用同一个 `doClose`：先 `claim` 控制行并按用户、金额、币种校验，已 `CLOSED` 直接返回、已 `PAID` 不关单，其余落 `payment_session` 关闭并照常发 `PAYMENT_CLOSED`。**回执不能省**——同步调用超时但支付侧实际关成功时，这条消息是订单侧唯一的救命绳。
+- 订单侧 `OrderPaymentCloseClient`（Feign，`shop.order.sync-close.enabled`）在取消事务提交后调用，携带事务内锁到的用户、金额、币种。返回 `CLOSED` 时新开事务锁订单，确认仍是 `CLOSING` 后复用 `completeClose`（置 `CLOSED`、申请 `SUCCEEDED`、归还配额、发 `RELEASE`、秒杀单联动补偿），接口返回 200。
+- 返回 `PAID`、超时、5xx 或响应不可解析时不做任何额外动作，保持 `CLOSING` 并返回 202；事务内已入队的 `PAYMENT_CLOSE` 继续走原异步路径。`PAID` 场景由随后的 `PAYMENT_SUCCEEDED` 把订单推成 `PAID`，`completePaid` 同步把申请置 `REJECTED(ALREADY_PAID)`。
+- 幂等不变：取消申请仍以 `uk_cancel_order(order_no)` 唯一，重复请求返回同一 `cancellationNo`；`completeClose` 只在 `CLOSING` 生效，同步与异步谁先到都只结算一次。
+- 配置：订单侧 `SHOP_ORDER_SYNC_CLOSE_ENABLED`、`SHOP_ORDER_SYNC_CLOSE_PAY_URL`、`SHOP_ORDER_SYNC_CLOSE_KEY_LOCATION`；支付侧 `SHOP_ORDER_SYNC_CLOSE_PUBLIC_KEY_LOCATION`（默认复用 `SHOP_ORDER_PAY_SIGNING_PUBLIC_KEY_LOCATION`）。两侧默认关闭，开启顺序为先支付后订单，回滚相反。
+
 ## 启用
 
 1. 用 `java infra/security/GenerateInternalJwtKeys.java infra/local-secrets order-inventory` 生成或复用订单到库存的服务密钥对。
@@ -23,6 +33,7 @@
 4. 秒杀需在订单服务设置 `SHOP_ORDER_SECKILL_ENABLED=true`，并配置 `SHOP_ORDER_REDIS_HOST/PORT/PASSWORD`（默认 6381 业务 Redis）。订单 Flyway V7 需先执行。网关已放行 `/api/v1/seckill/**` 与 `/api/v1/admin/seckill/**`。
 5. 在 RocketMQ 创建 Topic `shop-seckill-orders-v1` 与消费组 `shop-order-seckill-v1`，并按现有方式配置 `SHOP_ORDER_ROCKETMQ_*`。未启用 RocketMQ 时抢购请求会停在 `ACCEPTED`，运营可查 `seckill_request` 与 `rocketmq_outbox` 积压。
 6. 将示例规则中的 `seckill-campaign-create`、`seckill-order-create`、`seckill-order-read` 合入 RBAC 文档并按版本发布，已有权限快照按原 TTL 刷新。
+7. 同步关单：支付服务设置 `SHOP_ORDER_SYNC_CLOSE_PUBLIC_KEY_LOCATION`（默认复用 `SHOP_ORDER_PAY_SIGNING_PUBLIC_KEY_LOCATION`），订单服务设置 `SHOP_ORDER_SYNC_CLOSE_ENABLED=true`、`SHOP_ORDER_SYNC_CLOSE_PAY_URL` 与 `SHOP_ORDER_SYNC_CLOSE_KEY_LOCATION`。先支付后订单开启，回滚相反。
 
 ## 验收
 
@@ -30,5 +41,6 @@
 - 同步预占用例覆盖缺 JWT 与错误 scope 均返回 401、跨批次 FEFO 分配（先到期批次取满再取下一批）、同 hash 重放不重复扣减、换 hash 返回 409、8 线程并发不超卖（5 件库存恰好 2 成功 6 拒绝），以及同步预占后可被既有 `RELEASE` 正常释放。
 - 订单侧用例覆盖同步预占成功推进 `UNPAID`、库存不足转 `FAILED` 并归还配额、预占超时进入 `CLOSING`，以及未启用开关时回落到异步 `RESERVE` 的既有行为。
 - 秒杀用例覆盖活动创建与 Redis 预热、Lua 限购与售罄拒绝、异步建单后 FEFO 分配、失败与关单的幂等回补（重复回补不虚增库存）。
+- 取消同步关单用例 4 项通过（`SyncCloseOrderIntegrationTests`，下游用 HTTP 桩）：关单成功在同一次请求内返回 200，订单 `CLOSED`、申请 `SUCCEEDED`、配额归零、`RELEASE` 入队；支付服务 503 时返回 202，订单停在 `CLOSING` 且 `PAYMENT_CLOSE` 已在 outbox；渠道已收款时返回 202 且不改订单；同幂等键重复取消返回同一 `cancellationNo` 且只结算一次。订单侧回归 15 项、秒杀 3 项、支付单测 2 项同时通过。
 - 网关 `GatewayRoutingTests` 3 项通过，`/api/v1/seckill/**`、`/api/v1/admin/seckill/**` 正确路由到 shop-order；`shop-common` 与 `shop-messaging` 既有测试保持通过。
 - 未验证：真实 RocketMQ Broker 下的秒杀建单联调、真实网关端到端抢购、目标硬件下的秒杀压测与 Redis Cluster 多分片行为。以上按 [M6 稳定性](m6-stability.md) 与容量计划在目标环境补做。

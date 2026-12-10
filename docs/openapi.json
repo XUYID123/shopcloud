@@ -4740,7 +4740,7 @@
           "订单"
         ],
         "summary": "创建订单取消申请",
-        "description": "仅本人PREPARING/UNPAID订单；本地事务保存取消申请并进入CLOSING。202返回PENDING资源；渠道关闭成功变SUCCEEDED，支付竞争已收款变REJECTED；每订单一份申请，重试返回同一资源。",
+        "description": "仅本人PREPARING/UNPAID订单；本地事务保存取消申请并进入CLOSING。开启同步关单且支付服务确认关闭时直接返回200和SUCCEEDED；否则返回202的PENDING资源，渠道关闭成功变SUCCEEDED，支付竞争已收款变REJECTED；每订单一份申请，重试返回同一资源。",
         "security": [
           {
             "bearerAuth": []
@@ -4820,7 +4820,7 @@
             }
           },
           "200": {
-            "description": "成功或幂等重试返回同一资源",
+            "description": "同步关单已结算，或幂等重试返回同一资源",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"

@@ -42,16 +42,19 @@ public class OrderPaymentLifecycle {
     private final JdbcMessageOutbox outbox;
     private final JdbcMessageInbox inbox;
     private final ObjectProvider<SeckillOrderCompensator> seckillCompensator;
+    private final ObjectProvider<OrderPaymentCloseClient> closeClient;
     private final TransactionTemplate writes;
 
     OrderPaymentLifecycle(OrderPaymentStore payments, OrderStore orders, TradeEvents events, JdbcMessageOutbox outbox,
                           DataSource source, PlatformTransactionManager manager,
-                          ObjectProvider<SeckillOrderCompensator> seckillCompensator) {
+                          ObjectProvider<SeckillOrderCompensator> seckillCompensator,
+                          ObjectProvider<OrderPaymentCloseClient> closeClient) {
         this.payments = payments;
         this.orders = orders;
         this.events = events;
         this.outbox = outbox;
         this.seckillCompensator = seckillCompensator;
+        this.closeClient = closeClient;
         inbox = new JdbcMessageInbox(source);
         writes = new TransactionTemplate(manager);
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -68,7 +71,7 @@ public class OrderPaymentLifecycle {
     public Created cancel(long user, String orderNo, String key, String reason) {
         validateId(orderNo);
         if (reason != null && reason.length() > 200) throw error(ErrorCode.VALIDATION_ERROR);
-        return database(() -> writes.execute(status -> {
+        var pending = database(() -> writes.execute(status -> {
             var order = payments.lock(orderNo);
             if (order == null || order.user() != user) throw error(ErrorCode.NOT_FOUND);
             var previous = payments.cancellation(orderNo, user);
@@ -76,13 +79,43 @@ public class OrderPaymentLifecycle {
                 if (previous.key().equals(key) && !Objects.equals(previous.view().reason(), reason)) {
                     throw error(ErrorCode.IDEMPOTENCY_CONFLICT);
                 }
-                return new Created(previous.view(), false);
+                return new Pending(new Created(previous.view(), false, false), order);
             }
             if (!"UNPAID".equals(order.status()) && !"PREPARING".equals(order.status())) throw error(ErrorCode.STATE_CONFLICT);
             payments.requestCancel(UUID.randomUUID().toString(), orderNo, user, key, reason);
             startClose(order, "USER_CANCEL");
-            return new Created(payments.cancellation(orderNo, user).view(), true);
+            return new Pending(new Created(payments.cancellation(orderNo, user).view(), true, false), order);
         }));
+        if (!pending.created().created()) return pending.created();
+        return settleClose(user, orderNo, pending.order(), pending.created());
+    }
+
+    /**
+     * 事务提交后的同步快路径。关单成功就把订单直接推到 CLOSED，与消息回执走同一个 completeClose；
+     * 超时、5xx 或渠道未确认时什么都不做，交给事务里已入队的 PAYMENT_CLOSE 走异步兜底。
+     */
+    private Created settleClose(long user, String orderNo, OrderPaymentStore.Row order, Created created) {
+        var client = closeClient.getIfAvailable();
+        if (client == null) return created;
+        try {
+            var response = client.close(orderNo,
+                    new OrderPaymentCloseClient.CloseRequest(Long.toString(user), order.amount(), order.currency()));
+            var data = response == null || !"OK".equals(response.getCode()) ? null : response.getData();
+            if (data == null || !orderNo.equals(data.orderNo())) {
+                throw new IllegalStateException("Unexpected sync close response");
+            }
+            if (!"CLOSED".equals(data.state())) return created;
+            boolean settled = Boolean.TRUE.equals(database(() -> writes.execute(status -> {
+                var latest = payments.lock(orderNo);
+                if (latest == null || !"CLOSING".equals(latest.status())) return false;
+                completeClose(latest, data.paymentNo());
+                return true;
+            })));
+            return settled ? new Created(payments.cancellation(orderNo, user).view(), true, true) : created;
+        } catch (RuntimeException failure) {
+            log.warn("event=ORDER_SYNC_CLOSE_FALLBACK orderNo={} errorType={}", orderNo, failure.getClass().getSimpleName());
+            return created;
+        }
     }
 
     public Cancellation cancellation(long user, String orderNo, String number) {
@@ -284,5 +317,7 @@ public class OrderPaymentLifecycle {
 
     public record Cancellation(String cancellationNo, String orderNo, String status, String reason, OffsetDateTime requestedAt,
                                OffsetDateTime completedAt, String failureCode, String orderUri) { }
-    public record Created(Cancellation data, boolean created) { }
+    public record Created(Cancellation data, boolean created, boolean settled) { }
+
+    private record Pending(Created created, OrderPaymentStore.Row order) { }
 }

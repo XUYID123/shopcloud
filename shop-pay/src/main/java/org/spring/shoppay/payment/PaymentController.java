@@ -33,6 +33,7 @@ import java.util.Collections;
 public class PaymentController {
     private static final String SESSIONS = "/api/v1/payment-sessions";
     private static final String RECONCILIATION = "/internal/v1/payments/orders/{orderNo}";
+    private static final String CLOSE = "/internal/v1/payments/orders/{orderNo}/close";
     private final PaymentService payments;
 
     PaymentController(PaymentService payments) { this.payments = payments; }
@@ -61,9 +62,20 @@ public class PaymentController {
     @GetMapping(RECONCILIATION)
     public ResponseEntity<Result<PaymentViews.Control>> reconcile(HttpServletRequest request,
             @PathVariable("orderNo") String orderNo) {
+        requireService(request);
+        return response(200, payments.reconciliation(orderNo), null);
+    }
+
+    @PostMapping(path = CLOSE, consumes = "application/json")
+    public ResponseEntity<Result<PaymentService.CloseResult>> close(HttpServletRequest request,
+            @PathVariable("orderNo") String orderNo, @RequestBody Close input) {
+        requireService(request);
+        return response(200, payments.closeByOrder(orderNo, input.userId(), input.amountFen(), input.currency()), null);
+    }
+
+    private static void requireService(HttpServletRequest request) {
         if (!(request.getAttribute(InternalIdentity.ATTRIBUTE) instanceof InternalIdentity identity)
                 || !"service".equals(identity.kind())) throw new BusinessException(ErrorCode.FORBIDDEN);
-        return response(200, payments.reconciliation(orderNo), null);
     }
 
     static long owner(HttpServletRequest request) {
@@ -94,6 +106,9 @@ public class PaymentController {
     public record Create(@JsonDeserialize(using = PurchaseItems.StringId.class) String orderNo,
                          @JsonDeserialize(using = PurchaseItems.StringId.class) String provider) { }
 
+    public record Close(@JsonDeserialize(using = PurchaseItems.StringId.class) String userId, long amountFen,
+                        @JsonDeserialize(using = PurchaseItems.StringId.class) String currency) { }
+
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnProperty(name = "shop.pay.enabled", havingValue = "true")
     static class Security {
@@ -102,6 +117,14 @@ public class PaymentController {
                 @Value("${shop.pay.reconciliation.public-key}") Resource key) throws Exception {
             var scope = new ScopedServiceJwt.Scope("shop-order", "shop-pay", "order:payment:read");
             return new InternalServiceEndpoint("GET", PathPatternParser.defaultInstance.parse(RECONCILIATION),
+                    new ScopedServiceJwt.Verifier(ScopedServiceJwt.publicKey(key), scope, Clock.systemUTC()));
+        }
+
+        @Bean
+        InternalServiceEndpoint paymentCloseEndpoint(
+                @Value("${shop.pay.sync-close.public-key:${shop.pay.reconciliation.public-key}}") Resource key) throws Exception {
+            var scope = new ScopedServiceJwt.Scope("shop-order", "shop-pay", "order:payment:close");
+            return new InternalServiceEndpoint("POST", PathPatternParser.defaultInstance.parse(CLOSE),
                     new ScopedServiceJwt.Verifier(ScopedServiceJwt.publicKey(key), scope, Clock.systemUTC()));
         }
     }
